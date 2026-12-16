@@ -1,0 +1,780 @@
+use std::time::{Duration, Instant};
+
+use ratatui::crossterm::event::{
+    KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
+use ratatui::layout::Rect;
+
+use crate::input::{chord_from_event, Action};
+use crate::menu;
+use crate::term::encode_key;
+use crate::util;
+
+use super::{
+    App, Drag, Focus, FormKind, FormState, Hit, Modal,
+};
+
+fn in_rect(r: Rect, col: u16, row: u16) -> bool {
+    r.width > 0 && r.height > 0 && col >= r.x && col < r.x + r.width && row >= r.y && row < r.y + r.height
+}
+
+impl App {
+    // ---- key routing -------------------------------------------------------
+
+    pub fn handle_key(&mut self, key: KeyEvent) {
+        if key.kind == KeyEventKind::Release {
+            return;
+        }
+        if self.palette.open {
+            self.handle_palette_key(key);
+            return;
+        }
+        if self.menu_open.is_some() {
+            self.handle_menu_key(key);
+            return;
+        }
+        let tag = match &self.modal {
+            Modal::None => 0,
+            Modal::Form(_) => 1,
+            Modal::Confirm(_) => 2,
+            Modal::Tunnels => 3,
+            Modal::Help | Modal::Message { .. } => 4,
+            Modal::Transfers => 5,
+        };
+        match tag {
+            0 => self.handle_normal_key(key),
+            1 => self.handle_form_key(key),
+            2 => self.handle_confirm_key(key),
+            3 => self.handle_tunnels_key(key),
+            5 => self.handle_transfers_key(key),
+            _ => self.handle_info_key(key),
+        }
+    }
+
+    fn handle_normal_key(&mut self, key: KeyEvent) {
+        let chord = chord_from_event(&key);
+        if self.leader_pending {
+            self.leader_pending = false;
+            if let Some(action) = self.keymap.lookup_leader(&chord) {
+                self.dispatch(action);
+            }
+            return;
+        }
+        if self.keymap.is_leader(&chord) {
+            self.leader_pending = true;
+            return;
+        }
+        if let Some(action) = self.keymap.lookup(&chord) {
+            self.dispatch(action);
+            return;
+        }
+        match self.focus {
+            Focus::Sidebar => self.handle_sidebar_key(key),
+            Focus::Files => self.handle_files_key(key),
+            Focus::Terminal => self.forward_key(key),
+        }
+    }
+
+    fn forward_key(&mut self, key: KeyEvent) {
+        let Some(tab) = self.tabs.get(self.active) else {
+            return;
+        };
+        if !tab.pane.is_alive() {
+            if key.code == KeyCode::Enter {
+                self.reconnect_active();
+            }
+            return;
+        }
+        let app_cursor = tab.pane.app_cursor();
+        let Some(bytes) = encode_key(&key, app_cursor) else {
+            return;
+        };
+        self.send_bytes(&bytes);
+    }
+
+    fn handle_sidebar_key(&mut self, key: KeyEvent) {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        if self.filter_editing {
+            match key.code {
+                KeyCode::Esc => {
+                    self.filter_editing = false;
+                    self.sidebar_filter.clear();
+                    self.ensure_sidebar_selection();
+                }
+                KeyCode::Enter => self.filter_editing = false,
+                KeyCode::Up => self.sidebar_move(-1),
+                KeyCode::Down => self.sidebar_move(1),
+                KeyCode::Backspace => {
+                    self.sidebar_filter.pop();
+                    self.ensure_sidebar_selection();
+                }
+                KeyCode::Char('u') if ctrl => {
+                    self.sidebar_filter.clear();
+                    self.ensure_sidebar_selection();
+                }
+                KeyCode::Char(c) if !ctrl && !alt => {
+                    self.sidebar_filter.push(c);
+                    self.ensure_sidebar_selection();
+                }
+                _ => {}
+            }
+            return;
+        }
+        if ctrl || alt {
+            return;
+        }
+        match key.code {
+            KeyCode::Up | KeyCode::Char('k') => self.sidebar_move(-1),
+            KeyCode::Down | KeyCode::Char('j') => self.sidebar_move(1),
+            KeyCode::Enter | KeyCode::Char('l') => self.dispatch(Action::OpenSelected),
+            KeyCode::Char('n') => self.dispatch(Action::NewSession),
+            KeyCode::Char('e') => self.dispatch(Action::EditSession),
+            KeyCode::Char('d') | KeyCode::Delete => self.dispatch(Action::DeleteSession),
+            KeyCode::Char('i') => self.dispatch(Action::ImportSshConfig),
+            KeyCode::Char('/') => self.filter_editing = true,
+            KeyCode::Esc => {
+                if !self.sidebar_filter.is_empty() {
+                    self.sidebar_filter.clear();
+                    self.ensure_sidebar_selection();
+                } else {
+                    self.focus = Focus::Terminal;
+                }
+            }
+            KeyCode::Tab => self.focus = Focus::Terminal,
+            _ => {}
+        }
+    }
+
+    fn handle_files_key(&mut self, key: KeyEvent) {
+        if key.modifiers.contains(KeyModifiers::CONTROL) || key.modifiers.contains(KeyModifiers::ALT) {
+            return;
+        }
+        match key.code {
+            KeyCode::Up | KeyCode::Char('k') => self.files_move(-1),
+            KeyCode::Down | KeyCode::Char('j') => self.files_move(1),
+            KeyCode::PageUp => self.files_move(-10),
+            KeyCode::PageDown => self.files_move(10),
+            KeyCode::Home => self.files_move(-1_000_000),
+            KeyCode::End => self.files_move(1_000_000),
+            KeyCode::Enter | KeyCode::Char('l') | KeyCode::Right => self.files_activate_selected(),
+            KeyCode::Backspace | KeyCode::Left => self.files_parent(),
+            KeyCode::Char('u') => self.files_begin_upload(),
+            KeyCode::Char('d') => self.files_begin_download(),
+            KeyCode::Char('n') => self.files_begin_mkdir(),
+            KeyCode::Char('m') => self.files_begin_rename(),
+            KeyCode::Char('x') | KeyCode::Delete => self.files_begin_delete(),
+            KeyCode::Char('h') => self.files_toggle_hidden(),
+            KeyCode::Char('r') => self.files_refresh(),
+            KeyCode::Char('t') => self.open_transfers(),
+            KeyCode::Esc | KeyCode::Tab => self.focus = Focus::Terminal,
+            _ => {}
+        }
+    }
+
+    pub fn cancel_form(&mut self) {
+        let drop_pending = matches!(
+            &self.modal,
+            Modal::Form(FormState {
+                kind: FormKind::VaultUnlock | FormKind::VaultCreate,
+                ..
+            })
+        );
+        self.modal = Modal::None;
+        if drop_pending {
+            self.pending = None;
+        }
+    }
+
+    fn handle_confirm_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Enter | KeyCode::Char('y') | KeyCode::Char('Y') => {
+                if let Modal::Confirm(c) = std::mem::replace(&mut self.modal, Modal::None) {
+                    self.confirm_action(c.action);
+                }
+            }
+            KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Char('q') => {
+                self.modal = Modal::None;
+            }
+            _ => {}
+        }
+    }
+
+    fn handle_info_key(&mut self, key: KeyEvent) {
+        if matches!(
+            key.code,
+            KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') | KeyCode::Char(' ') | KeyCode::Char('?')
+        ) {
+            self.modal = Modal::None;
+        }
+    }
+
+    fn handle_transfers_key(&mut self, key: KeyEvent) {
+        let n = self.jobs.len();
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => self.modal = Modal::None,
+            KeyCode::Up | KeyCode::Char('k') => {
+                if n > 0 {
+                    self.transfer_sel = (self.transfer_sel + n - 1) % n;
+                }
+            }
+            KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => {
+                if n > 0 {
+                    self.transfer_sel = (self.transfer_sel + 1) % n;
+                }
+            }
+            KeyCode::Char('x') | KeyCode::Char('X') | KeyCode::Delete | KeyCode::Backspace => {
+                if let Some(id) = self.jobs.get(self.transfer_sel).map(|j| j.id) {
+                    self.cancel_job(id);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn handle_tunnels_key(&mut self, key: KeyEvent) {
+        let n = self.tunnels.tunnels.len();
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => self.modal = Modal::None,
+            KeyCode::Up | KeyCode::Char('k') => {
+                if n > 0 {
+                    self.tunnel_sel = (self.tunnel_sel + n - 1) % n;
+                }
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                if n > 0 {
+                    self.tunnel_sel = (self.tunnel_sel + 1) % n;
+                }
+            }
+            KeyCode::Enter | KeyCode::Char(' ') => {
+                if let Some(id) = self.tunnels.tunnels.get(self.tunnel_sel).map(|t| t.id.clone()) {
+                    self.toggle_tunnel(&id);
+                }
+            }
+            KeyCode::Char('n') => {
+                self.modal = Modal::None;
+                self.open_tunnel_form(None);
+            }
+            KeyCode::Char('e') => {
+                if let Some(t) = self.tunnels.tunnels.get(self.tunnel_sel).cloned() {
+                    self.modal = Modal::None;
+                    self.open_tunnel_form(Some(&t));
+                }
+            }
+            KeyCode::Char('d') | KeyCode::Delete | KeyCode::Backspace => {
+                if let Some(id) = self.tunnels.tunnels.get(self.tunnel_sel).map(|t| t.id.clone()) {
+                    self.request_delete_tunnel(&id);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // ---- palette keys ------------------------------------------------------
+
+    fn handle_palette_key(&mut self, key: KeyEvent) {
+        let mut execute = false;
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        {
+            let pal = &mut self.palette;
+            let n = pal.items.len();
+            match key.code {
+                KeyCode::Esc => {
+                    pal.open = false;
+                    return;
+                }
+                KeyCode::Enter => execute = true,
+                KeyCode::Up => {
+                    if n > 0 {
+                        pal.sel = (pal.sel + n - 1) % n;
+                    }
+                }
+                KeyCode::Down | KeyCode::Tab => {
+                    if n > 0 {
+                        pal.sel = (pal.sel + 1) % n;
+                    }
+                }
+                KeyCode::Backspace => {
+                    if pal.cursor > 0 && pal.cursor <= pal.query.len() {
+                        pal.cursor -= 1;
+                        pal.query.remove(pal.cursor);
+                    }
+                }
+                KeyCode::Delete => {
+                    if pal.cursor < pal.query.len() {
+                        pal.query.remove(pal.cursor);
+                    }
+                }
+                KeyCode::Left => pal.cursor = pal.cursor.saturating_sub(1),
+                KeyCode::Right => pal.cursor = (pal.cursor + 1).min(pal.query.len()),
+                KeyCode::Home => pal.cursor = 0,
+                KeyCode::End => pal.cursor = pal.query.len(),
+                KeyCode::Char(c) if ctrl => match c.to_ascii_lowercase() {
+                    'u' => {
+                        pal.query.clear();
+                        pal.cursor = 0;
+                    }
+                    'n' => {
+                        if n > 0 {
+                            pal.sel = (pal.sel + 1) % n;
+                        }
+                    }
+                    'p' => {
+                        if n > 0 {
+                            pal.sel = (pal.sel + n - 1) % n;
+                        }
+                    }
+                    'w' => {
+                        while pal.cursor > 0 && pal.query.get(pal.cursor - 1).map(|c| c.is_whitespace()).unwrap_or(false) {
+                            pal.cursor -= 1;
+                            pal.query.remove(pal.cursor);
+                        }
+                        while pal.cursor > 0 && pal.query.get(pal.cursor - 1).map(|c| !c.is_whitespace()).unwrap_or(false) {
+                            pal.cursor -= 1;
+                            pal.query.remove(pal.cursor);
+                        }
+                    }
+                    _ => return,
+                },
+                KeyCode::Char(c) if !alt => {
+                    let pos = pal.cursor.min(pal.query.len());
+                    pal.query.insert(pos, c);
+                    pal.cursor = pos + 1;
+                }
+                _ => return,
+            }
+        }
+        // Rebuild after both edits and selection changes (items may have changed).
+        if execute {
+            self.execute_palette_selection();
+        } else {
+            self.rebuild_palette();
+        }
+    }
+
+    // ---- menu keys ---------------------------------------------------------
+
+    fn handle_menu_key(&mut self, key: KeyEvent) {
+        let Some(mi) = self.menu_open else { return };
+        let menus = menu::menus();
+        if mi >= menus.len() {
+            self.menu_open = None;
+            return;
+        }
+        match key.code {
+            KeyCode::Esc | KeyCode::F(9) => self.menu_open = None,
+            KeyCode::Left => {
+                let next = (mi + menus.len() - 1) % menus.len();
+                self.menu_open = Some(next);
+                self.menu_sel = menu::first_selectable(&menus[next].items);
+            }
+            KeyCode::Right => {
+                let next = (mi + 1) % menus.len();
+                self.menu_open = Some(next);
+                self.menu_sel = menu::first_selectable(&menus[next].items);
+            }
+            KeyCode::Up => {
+                self.menu_sel = menu::step_selectable(&menus[mi].items, self.menu_sel, -1);
+            }
+            KeyCode::Down => {
+                self.menu_sel = menu::step_selectable(&menus[mi].items, self.menu_sel, 1);
+            }
+            KeyCode::Enter | KeyCode::Char(' ') => {
+                let action = menus[mi].items.get(self.menu_sel).and_then(|it| it.action.clone());
+                self.menu_open = None;
+                if let Some(a) = action {
+                    self.dispatch(a);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // ---- paste -------------------------------------------------------------
+
+    pub fn handle_paste(&mut self, text: &str) {
+        if self.palette.open {
+            let clean: String = text.chars().filter(|c| !c.is_control()).collect();
+            let pos = self.palette.cursor.min(self.palette.query.len());
+            for (i, c) in clean.chars().enumerate() {
+                self.palette.query.insert(pos + i, c);
+            }
+            self.palette.cursor = pos + clean.chars().count();
+            self.rebuild_palette();
+            return;
+        }
+        if self.menu_open.is_some() || !matches!(self.modal, Modal::None) {
+            if let Modal::Form(form) = &mut self.modal {
+                let single: String = text
+                    .chars()
+                    .map(|c| if c == '\n' || c == '\r' || c == '\t' { ' ' } else { c })
+                    .filter(|c| !c.is_control())
+                    .collect();
+                if let Some(f) = form.fields.get_mut(form.focus) {
+                    if !f.is_choice() {
+                        for c in single.chars() {
+                            f.insert(c);
+                        }
+                    }
+                }
+            }
+            return;
+        }
+        if self.focus == Focus::Sidebar && self.filter_editing {
+            let clean: String = text.chars().filter(|c| !c.is_control()).collect();
+            self.sidebar_filter.push_str(&clean);
+            self.ensure_sidebar_selection();
+            return;
+        }
+        if self.focus != Focus::Terminal {
+            return;
+        }
+        if self.tabs.is_empty() {
+            return;
+        }
+        if self.multi_exec {
+            for tab in self.tabs.iter_mut() {
+                if tab.kind != super::TabKind::Tool && tab.pane.is_alive() {
+                    tab.pane.paste(text);
+                    tab.pane.scroll_to_bottom();
+                }
+            }
+        } else if let Some(tab) = self.tabs.get_mut(self.active) {
+            tab.pane.paste(text);
+            tab.pane.scroll_to_bottom();
+        }
+    }
+
+    // ---- mouse -------------------------------------------------------------
+
+    fn hit_index(&self, col: u16, row: u16) -> Option<usize> {
+        self.hits
+            .iter()
+            .rposition(|(r, _)| in_rect(*r, col, row))
+    }
+
+    pub fn handle_mouse(&mut self, m: MouseEvent) {
+        let col = m.column;
+        let row = m.row;
+        let shift = m.modifiers.contains(KeyModifiers::SHIFT);
+        match m.kind {
+            MouseEventKind::ScrollUp => {
+                self.handle_wheel(&m, true, shift);
+                return;
+            }
+            MouseEventKind::ScrollDown => {
+                self.handle_wheel(&m, false, shift);
+                return;
+            }
+            _ => {}
+        }
+        let overlay = self.palette.open || self.menu_open.is_some() || !matches!(self.modal, Modal::None);
+        match m.kind {
+            MouseEventKind::Down(btn) => {
+                if let Some(idx) = self.hit_index(col, row) {
+                    if overlay && idx < self.overlay_hit_start {
+                        return;
+                    }
+                    let hit = self.hits[idx].1.clone();
+                    self.on_click(hit, btn, &m);
+                    return;
+                }
+                if overlay {
+                    return;
+                }
+                self.terminal_mouse_down(col, row, &m);
+            }
+            MouseEventKind::Drag(_) => {
+                if overlay {
+                    return;
+                }
+                self.terminal_mouse_drag(col, row, &m);
+            }
+            MouseEventKind::Up(_) => {
+                if overlay {
+                    return;
+                }
+                self.terminal_mouse_up(&m);
+            }
+            MouseEventKind::Moved => {
+                if overlay {
+                    return;
+                }
+                if self.drag == Some(Drag::AppMouse) {
+                    self.terminal_mouse_drag(col, row, &m);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn on_click(&mut self, hit: Hit, btn: MouseButton, m: &MouseEvent) {
+        // Middle click closes tabs (classic terminal behaviour).
+        if btn == MouseButton::Middle {
+            match hit {
+                Hit::Tab(id) | Hit::TabClose(id) => self.request_close_tab(id),
+                _ => {}
+            }
+            return;
+        }
+        if btn == MouseButton::Right {
+            return;
+        }
+        if !matches!(
+            hit,
+            Hit::FormSubmit | Hit::FormCancel | Hit::FormChoicePrev(_) | Hit::FormChoiceNext(_) | Hit::ModalButton(_)
+        ) {
+            let now = Instant::now();
+            let is_double = self
+                .last_click
+                .as_ref()
+                .map(|(t, h)| h == &hit && now.duration_since(*t) < Duration::from_millis(450))
+                .unwrap_or(false);
+            self.last_click = Some((now, hit.clone()));
+            match hit {
+                Hit::Tab(id) => {
+                    if let Some(idx) = self.tab_index_by_id(id) {
+                        self.select_tab_index(idx);
+                        self.focus = Focus::Terminal;
+                    }
+                }
+                Hit::TabClose(id) => self.request_close_tab(id),
+                Hit::TabNew => self.dispatch(Action::NewTab),
+                Hit::SidebarSession(id) => {
+                    self.select_session_by_id(&id);
+                    self.focus = Focus::Sidebar;
+                    self.filter_editing = false;
+                    if is_double {
+                        self.open_session_by_id(&id);
+                    }
+                }
+                Hit::SidebarNew => self.dispatch(Action::NewSession),
+                Hit::SidebarImport => self.dispatch(Action::ImportSshConfig),
+                Hit::SidebarFilter => {
+                    self.focus = Focus::Sidebar;
+                    self.filter_editing = true;
+                }
+                Hit::FileRow(idx) => {
+                    self.focus = Focus::Files;
+                    if let Some(fb) = self.files.as_mut() {
+                        fb.selected = idx;
+                    }
+                    if is_double {
+                        self.files_activate_selected();
+                    }
+                }
+                Hit::FileBtn(b) => self.file_btn_action(b),
+                Hit::MenuTop(i) => {
+                    if self.menu_open == Some(i) {
+                        self.menu_open = None;
+                    } else {
+                        self.open_menu(Some(i));
+                    }
+                }
+                Hit::MenuItem(mi, ii) => {
+                    self.menu_open = None;
+                    let action = menu::menus()
+                        .get(mi)
+                        .and_then(|mnu| mnu.items.get(ii))
+                        .and_then(|it| it.action.clone());
+                    if let Some(a) = action {
+                        self.dispatch(a);
+                    }
+                }
+                Hit::PaletteItem(i) => {
+                    self.palette.sel = i;
+                    self.execute_palette_selection();
+                }
+                Hit::TunnelRow(id) => self.toggle_tunnel(&id),
+                Hit::TunnelDelete(id) => self.request_delete_tunnel(&id),
+                Hit::TunnelNew => {
+                    self.modal = Modal::None;
+                    self.open_tunnel_form(None);
+                }
+                Hit::TunnelClose => self.modal = Modal::None,
+                Hit::TransferOpen => self.open_transfers(),
+                Hit::TransferClose => {
+                    if matches!(self.modal, Modal::Transfers) {
+                        self.modal = Modal::None;
+                    }
+                }
+                Hit::TransferCancel(id) => {
+                    self.cancel_job(id);
+                    if let Some(idx) = self.jobs.iter().position(|j| j.id == id) {
+                        self.transfer_sel = idx;
+                    }
+                }
+                Hit::TransferRow(idx) => {
+                    if idx < self.jobs.len() {
+                        self.transfer_sel = idx;
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+        // Overlay controls that should act on every click.
+        match hit {
+            Hit::FormSubmit => self.submit_form(),
+            Hit::FormCancel => self.cancel_form(),
+            Hit::FormField(i) => {
+                if let Modal::Form(form) = &mut self.modal {
+                    if i < form.fields.len() {
+                        form.focus = i;
+                    }
+                }
+            }
+            Hit::FormChoicePrev(i) => {
+                if let Modal::Form(form) = &mut self.modal {
+                    if let Some(f) = form.fields.get_mut(i) {
+                        form.focus = i;
+                        f.cycle(-1);
+                    }
+                }
+            }
+            Hit::FormChoiceNext(i) => {
+                if let Modal::Form(form) = &mut self.modal {
+                    if let Some(f) = form.fields.get_mut(i) {
+                        form.focus = i;
+                        f.cycle(1);
+                    }
+                }
+            }
+            Hit::ModalButton(0) => match std::mem::replace(&mut self.modal, Modal::None) {
+                Modal::Confirm(c) => self.confirm_action(c.action),
+                _ => self.modal = Modal::None,
+            },
+            Hit::ModalButton(_) => {
+                // Cancel button (confirm dialogs) — verify it is not a message OK button.
+                let is_confirm = matches!(self.modal, Modal::Confirm(_));
+                if is_confirm {
+                    self.modal = Modal::None;
+                }
+            }
+            _ => {}
+        }
+        let _ = m;
+    }
+
+    fn handle_wheel(&mut self, m: &MouseEvent, up: bool, shift: bool) {
+        if self.palette.open || self.menu_open.is_some() || !matches!(self.modal, Modal::None) {
+            return;
+        }
+        let (col, row) = (m.column, m.row);
+        // Terminal area (above other panels in hit priority).
+        let in_terminal = self
+            .active_tab()
+            .map(|t| in_rect(t.pane.viewport, col, row))
+            .unwrap_or(false);
+        if in_terminal {
+            if let Some(tab) = self.tabs.get_mut(self.active) {
+                let vp = tab.pane.viewport;
+                if tab.pane.wants_mouse() && !shift && tab.pane.is_alive() {
+                    let rx = col.saturating_sub(vp.x);
+                    let ry = row.saturating_sub(vp.y);
+                    if let Some(bytes) = tab.pane.encode_mouse(m, rx, ry) {
+                        tab.pane.write_input(&bytes);
+                    }
+                } else if up {
+                    tab.pane.scroll_up(3);
+                } else {
+                    tab.pane.scroll_down(3);
+                }
+            }
+            return;
+        }
+        if in_rect(self.files_list_rect, col, row) && self.files.is_some() {
+            self.files_move(if up { -3 } else { 3 });
+            return;
+        }
+        if in_rect(self.sidebar_list_rect, col, row) && self.sidebar_visible {
+            self.sidebar_move(if up { -1 } else { 1 });
+        }
+    }
+
+    fn terminal_mouse_down(&mut self, col: u16, row: u16, m: &MouseEvent) {
+        let Some(tab) = self.tabs.get_mut(self.active) else { return };
+        let vp = tab.pane.viewport;
+        if !in_rect(vp, col, row) {
+            return;
+        }
+        self.focus = Focus::Terminal;
+        self.filter_editing = false;
+        let rel_x = col - vp.x;
+        let rel_y = row - vp.y;
+        let shift = m.modifiers.contains(KeyModifiers::SHIFT);
+        if let MouseEventKind::Down(btn) = m.kind {
+            match btn {
+                MouseButton::Left => {
+                    if tab.pane.wants_mouse() && !shift && tab.pane.is_alive() {
+                        if let Some(bytes) = tab.pane.encode_mouse(m, rel_x, rel_y) {
+                            tab.pane.write_input(&bytes);
+                        }
+                        self.drag = Some(Drag::AppMouse);
+                    } else {
+                        tab.pane.selection_begin(rel_y, rel_x);
+                        self.drag = Some(Drag::Select);
+                    }
+                }
+                MouseButton::Right => {
+                    if tab.pane.wants_mouse() && !shift && tab.pane.is_alive() {
+                        if let Some(bytes) = tab.pane.encode_mouse(m, rel_x, rel_y) {
+                            tab.pane.write_input(&bytes);
+                        }
+                    } else {
+                        tab.pane.selection_clear();
+                    }
+                }
+                MouseButton::Middle => {}
+            }
+        }
+    }
+
+    fn terminal_mouse_drag(&mut self, col: u16, row: u16, m: &MouseEvent) {
+        let Some(drag) = self.drag else { return };
+        let Some(tab) = self.tabs.get_mut(self.active) else { return };
+        let vp = tab.pane.viewport;
+        let rel_x = col.saturating_sub(vp.x).min(vp.width.saturating_sub(1));
+        let rel_y = row.saturating_sub(vp.y).min(vp.height.saturating_sub(1));
+        match drag {
+            Drag::Select => {
+                if matches!(m.kind, MouseEventKind::Drag(MouseButton::Left)) {
+                    tab.pane.selection_update(rel_y, rel_x);
+                }
+            }
+            Drag::AppMouse => {
+                if let Some(bytes) = tab.pane.encode_mouse(m, rel_x, rel_y) {
+                    tab.pane.write_input(&bytes);
+                }
+            }
+        }
+    }
+
+    fn terminal_mouse_up(&mut self, m: &MouseEvent) {
+        match self.drag.take() {
+            Some(Drag::Select) => {
+                let text = self.active_tab().and_then(|t| t.pane.selection_text());
+                if let Some(t) = text {
+                    if !t.is_empty() {
+                        util::osc52_copy(&t);
+                        let n = t.chars().count();
+                        self.toast_info(format!("Copied {n} characters (OSC 52 clipboard)"));
+                    }
+                }
+            }
+            Some(Drag::AppMouse) => {
+                if let Some(tab) = self.tabs.get_mut(self.active) {
+                    let vp = tab.pane.viewport;
+                    let rx = m.column.saturating_sub(vp.x).min(vp.width.saturating_sub(1));
+                    let ry = m.row.saturating_sub(vp.y).min(vp.height.saturating_sub(1));
+                    if let Some(bytes) = tab.pane.encode_mouse(m, rx, ry) {
+                        tab.pane.write_input(&bytes);
+                    }
+                }
+            }
+            None => {}
+        }
+    }
+}
+

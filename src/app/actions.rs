@@ -1,0 +1,1046 @@
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::time::Instant;
+
+use crate::input::Action;
+use crate::secrets::VaultState;
+use crate::session::{AuthMethod, Session, SessionKind};
+use crate::ssh;
+use crate::term::TerminalPane;
+use crate::tools::Tool;
+use crate::util;
+
+use super::{
+    App, Confirm, ConfirmAction, Focus, FormKind, FormState, Modal, PaletteItem, Pending,
+    SidebarRow, TabKind,
+};
+
+pub fn askpass_remove_keys() -> Vec<String> {
+    ["SSH_ASKPASS", "SSH_ASKPASS_REQUIRE", "TERMECT_ASKPASS_SECRET"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
+}
+
+fn is_subsequence(needle: &str, haystack: &str) -> bool {
+    let mut chars = haystack.chars();
+    for n in needle.chars() {
+        if n.is_whitespace() {
+            continue;
+        }
+        if !chars.any(|c| c == n) {
+            return false;
+        }
+    }
+    true
+}
+
+impl App {
+    pub fn resolve_password_for(&self, session: &Session) -> Option<String> {
+        if session.auth == AuthMethod::Password {
+            self.vault.get(&session.vault_password_key())
+        } else {
+            None
+        }
+    }
+
+    // ---- action dispatch ---------------------------------------------------
+
+    pub fn dispatch(&mut self, action: Action) {
+        match action {
+            Action::Noop => {}
+            Action::Quit => self.request_quit(),
+            Action::Help => self.modal = Modal::Help,
+            Action::Palette => self.open_palette(),
+            Action::Menu => self.open_menu(None),
+            Action::About => {
+                let body = format!(
+                    "Termect {}\n\nAn all-in-one terminal workspace for Linux, in the terminal.\n\n• Tabs with local shells, SSH, telnet, serial and network tools\n• SFTP file browser with upload/download\n• SSH port forwarding manager (-L / -R / -D)\n• Encrypted credential vault (Argon2id + ChaCha20-Poly1305)\n• Multi-exec, session logging, snippets, command palette, mouse support\n\nBuilt with Rust, ratatui and OpenSSH.",
+                    env!("CARGO_PKG_VERSION")
+                );
+                self.modal = Modal::Message {
+                    title: "About Termect".into(),
+                    body,
+                    error: false,
+                };
+            }
+            Action::NewTab => self.open_local_tab(None),
+            Action::NewSession => self.open_session_form(None),
+            Action::EditSession => self.edit_selected_session(),
+            Action::DeleteSession => self.delete_selected_session(),
+            Action::OpenSelected => self.open_selected_session(),
+            Action::QuickConnect => self.open_quick_connect_form(),
+            Action::ImportSshConfig => self.import_ssh_config(),
+            Action::NextTab => self.next_tab(),
+            Action::PrevTab => self.prev_tab(),
+            Action::SelectTab(n) => self.select_tab_n(n),
+            Action::CloseTab => {
+                if let Some(tab) = self.active_tab() {
+                    let id = tab.id;
+                    self.request_close_tab(id);
+                } else {
+                    self.toast_err("No tab to close");
+                }
+            }
+            Action::Reconnect => self.reconnect_active(),
+            Action::RenameTab => self.open_rename_tab_form(),
+            Action::ToggleLog => self.toggle_logging(),
+            Action::ClearScrollback => {
+                if let Some(pane) = self.active_pane_mut() {
+                    pane.scroll_to_bottom();
+                    pane.clear_scrollback();
+                    self.toast_info("Scrollback cleared");
+                } else {
+                    self.toast_err("No active terminal");
+                }
+            }
+            Action::ToggleMulti => {
+                if self.tabs.is_empty() {
+                    self.toast_err("No tabs open");
+                } else if !self.multi_exec && self.broadcast_count() < 2 {
+                    self.toast_err("Multi-exec needs at least two live session tabs");
+                } else {
+                    self.multi_exec = !self.multi_exec;
+                    let n = self.broadcast_count();
+                    if self.multi_exec {
+                        self.toast_info(format!("Multi-exec ON — keyboard input goes to {n} tabs"));
+                    } else {
+                        self.toast_info("Multi-exec OFF");
+                    }
+                }
+            }
+            Action::Copy => self.copy_selection(),
+            Action::Paste => {
+                self.toast_info(
+                    "Use your terminal's paste shortcut (Ctrl+Shift+V / Cmd+V) — bracketed paste is supported",
+                );
+            }
+            Action::ScrollUp => self.scroll_active(|p| p.scroll_up(1)),
+            Action::ScrollDown => self.scroll_active(|p| p.scroll_down(1)),
+            Action::PageUp => {
+                let page = self
+                    .active_tab()
+                    .map(|t| t.pane.rows.saturating_sub(1) as usize)
+                    .unwrap_or(20);
+                self.scroll_active(move |p| p.scroll_up(page));
+            }
+            Action::PageDown => {
+                let page = self
+                    .active_tab()
+                    .map(|t| t.pane.rows.saturating_sub(1) as usize)
+                    .unwrap_or(20);
+                self.scroll_active(move |p| p.scroll_down(page));
+            }
+            Action::ScrollTop => self.scroll_active(|p| p.scroll_to_top()),
+            Action::ScrollBottom => self.scroll_active(|p| p.scroll_to_bottom()),
+            Action::ToggleSidebar => {
+                self.sidebar_visible = !self.sidebar_visible;
+                self.cfg.sidebar = self.sidebar_visible;
+                if !self.sidebar_visible && self.focus == Focus::Sidebar {
+                    self.focus = Focus::Terminal;
+                }
+                let msg = if self.sidebar_visible { "Sidebar shown" } else { "Sidebar hidden" };
+                self.toast_info(msg);
+            }
+            Action::ToggleFiles => self.toggle_files(),
+            Action::ToggleTheme => {
+                self.theme = self.theme.next();
+                self.cfg.theme = self.theme.name.to_string();
+                let name = self.theme.name;
+                self.toast_info(format!("Theme: {name}"));
+            }
+            Action::FocusNext => self.focus_next(),
+            Action::FocusSidebar => {
+                if self.sidebar_visible {
+                    self.focus = Focus::Sidebar;
+                } else {
+                    self.toast_info("Sidebar is hidden (F2 to show)");
+                }
+            }
+            Action::FocusTerminal => self.focus = Focus::Terminal,
+            Action::FocusFiles => {
+                if self.files.is_some() {
+                    self.focus = Focus::Files;
+                } else {
+                    self.toast_info("No file browser open for this tab (F3 on an SSH tab)");
+                }
+            }
+            Action::RefreshFiles => self.files_refresh(),
+            Action::Upload => self.files_begin_upload(),
+            Action::Download => self.files_begin_download(),
+            Action::NewDir => self.files_begin_mkdir(),
+            Action::DeleteFile => self.files_begin_delete(),
+            Action::RenameFile => self.files_begin_rename(),
+            Action::ToggleHidden => self.files_toggle_hidden(),
+            Action::Tunnels => {
+                self.tunnel_sel = 0;
+                self.modal = Modal::Tunnels;
+            }
+            Action::NewTunnel => self.open_tunnel_form(None),
+            Action::Tool(t) => self.open_tool_form(t),
+            Action::NewSnippet => self.open_snippet_form(None),
+            Action::RunSnippet(id) => self.run_snippet(&id),
+            Action::OpenSession(id) => self.open_session_by_id(&id),
+            Action::LockVault => self.lock_vault(),
+            Action::SetMasterPassword => self.open_vault_change_form(),
+        }
+    }
+
+    fn scroll_active<F: FnOnce(&mut TerminalPane)>(&mut self, f: F) {
+        if let Some(tab) = self.tabs.get_mut(self.active) {
+            f(&mut tab.pane);
+        }
+    }
+
+    // ---- quit / close ------------------------------------------------------
+
+    pub fn request_quit(&mut self) {
+        if self.cfg.confirm_close && self.tabs.iter().any(|t| t.pane.is_alive()) {
+            self.modal = Modal::Confirm(Confirm {
+                title: "Quit Termect".into(),
+                body: "Quit and close all tabs, sessions and tunnels?".into(),
+                action: ConfirmAction::Quit,
+            });
+        } else {
+            self.should_quit = true;
+        }
+    }
+
+    pub fn request_close_tab(&mut self, tab_id: usize) {
+        let Some(idx) = self.tab_index_by_id(tab_id) else { return };
+        let tab = &self.tabs[idx];
+        if self.cfg.confirm_close && tab.pane.is_alive() {
+            let title = tab.title.clone();
+            self.modal = Modal::Confirm(Confirm {
+                title: "Close tab".into(),
+                body: format!("Close ‘{title}’? The running process will be terminated."),
+                action: ConfirmAction::CloseTab(tab_id),
+            });
+        } else {
+            self.close_tab_by_id(tab_id);
+        }
+    }
+
+    pub fn close_tab_by_id(&mut self, tab_id: usize) {
+        let Some(idx) = self.tab_index_by_id(tab_id) else { return };
+        let mut tab = self.tabs.remove(idx);
+        tab.pane.shutdown();
+        if self.active >= self.tabs.len() {
+            self.active = self.tabs.len().saturating_sub(1);
+        }
+        if self.files.as_ref().map(|f| f.tab_id) == Some(tab_id) {
+            self.files = None;
+        }
+        if self.files.is_none() && self.focus == Focus::Files {
+            self.focus = Focus::Terminal;
+        }
+        self.ensure_files_for_active();
+        self.toast_info(format!("Closed tab ‘{}’", tab.title));
+    }
+
+    pub fn confirm_action(&mut self, action: ConfirmAction) {
+        match action {
+            ConfirmAction::Quit => {
+                self.modal = Modal::None;
+                self.should_quit = true;
+            }
+            ConfirmAction::CloseTab(id) => {
+                self.modal = Modal::None;
+                self.close_tab_by_id(id);
+            }
+            ConfirmAction::DeleteSession(id) => {
+                self.modal = Modal::None;
+                let name = self
+                    .sessions
+                    .get(&id)
+                    .map(|s| s.display_name())
+                    .unwrap_or_else(|| "session".into());
+                if let Err(e) = self.sessions.remove(&id) {
+                    self.error_box("Cannot delete session", e.to_string());
+                    return;
+                }
+                self.selected_session = None;
+                self.ensure_sidebar_selection();
+                self.toast_info(format!("Deleted session ‘{name}’"));
+            }
+            ConfirmAction::DeleteTunnel(id) => {
+                self.modal = Modal::Tunnels;
+                self.tunnel_mgr.stop(&id);
+                self.tunnels.remove(&id);
+                if self.tunnel_sel >= self.tunnels.tunnels.len() {
+                    self.tunnel_sel = self.tunnels.tunnels.len().saturating_sub(1);
+                }
+                self.toast_info("Tunnel deleted");
+            }
+            ConfirmAction::DeleteFile {
+                tab_id,
+                dir,
+                name,
+                is_dir,
+            } => {
+                self.modal = Modal::None;
+                self.files_delete_remote(tab_id, &dir, &name, is_dir);
+            }
+        }
+    }
+
+    // ---- tabs / sessions ---------------------------------------------------
+
+    pub fn open_local_tab(&mut self, cwd: Option<&str>) {
+        let dir = cwd
+            .filter(|s| !s.is_empty())
+            .map(|s| util::expand_tilde(s).display().to_string())
+            .unwrap_or_else(|| util::home().display().to_string());
+        let argv = vec![util::shell()];
+        let pane = match TerminalPane::spawn(
+            &argv,
+            &[],
+            &askpass_remove_keys(),
+            Some(&dir),
+            30,
+            100,
+            self.cfg.scrollback,
+        ) {
+            Ok(p) => p,
+            Err(e) => {
+                self.error_box("Cannot start shell", format!("{e:#}"));
+                return;
+            }
+        };
+        let title = if dir == util::home().display().to_string() {
+            "local".to_string()
+        } else {
+            Path::new(&dir)
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "local".into())
+        };
+        self.add_tab(title, TabKind::Local, pane, argv, Some(dir), None, None);
+    }
+
+    pub fn open_local_session(&mut self, session: &Session) {
+        let dir = if session.local_cwd.trim().is_empty() {
+            util::home().display().to_string()
+        } else {
+            util::expand_tilde(session.local_cwd.trim()).display().to_string()
+        };
+        let argv = vec![util::shell()];
+        let pane = match TerminalPane::spawn(
+            &argv,
+            &[],
+            &askpass_remove_keys(),
+            Some(&dir),
+            30,
+            100,
+            self.cfg.scrollback,
+        ) {
+            Ok(p) => p,
+            Err(e) => {
+                self.error_box("Cannot start shell", format!("{e:#}"));
+                return;
+            }
+        };
+        self.add_tab(
+            session.display_name(),
+            TabKind::Local,
+            pane,
+            argv,
+            Some(dir),
+            Some(session.id.clone()),
+            None,
+        );
+    }
+
+    pub fn open_session_by_id(&mut self, id: &str) {
+        let Some(session) = self.sessions.get(id).cloned() else {
+            self.toast_err("Session not found");
+            return;
+        };
+        self.open_session(session);
+    }
+
+    pub fn open_selected_session(&mut self) {
+        let Some(session) = self.selected_session().cloned() else {
+            self.toast_err("No session selected — press n in the sidebar to create one");
+            return;
+        };
+        self.open_session(session);
+    }
+
+    pub fn quick_connect_target(&mut self, target: &str) {
+        let (user, host, port) = ssh::parse_target(target);
+        if host.trim().is_empty() {
+            self.toast_err("Enter a target like user@host:port");
+            return;
+        }
+        let name = {
+            let base = if user.is_empty() { host.clone() } else { format!("{user}@{host}") };
+            if port == 22 { base } else { format!("{base}:{port}") }
+        };
+        let session = Session {
+            name,
+            kind: SessionKind::Ssh,
+            host,
+            port,
+            user,
+            auth: AuthMethod::Agent,
+            compression: true,
+            keepalive: 30,
+            ..Default::default()
+        };
+        self.open_session(session);
+    }
+
+    pub fn open_session(&mut self, session: Session) {
+        match session.kind {
+            SessionKind::Local => self.open_local_session(&session),
+            SessionKind::Telnet | SessionKind::Serial => self.open_other_session(&session),
+            SessionKind::Rdp | SessionKind::Vnc => self.launch_external(&session),
+            SessionKind::Ssh | SessionKind::Sftp => {
+                if session.auth == AuthMethod::Password {
+                    let key = session.vault_password_key();
+                    match &self.vault {
+                        VaultState::Unlocked(v) => {
+                            let pw = v.get(&key).map(|s| s.to_string());
+                            if pw.is_none() {
+                                self.toast_info(format!(
+                                    "No stored password for ‘{}’ — log in in the terminal",
+                                    session.display_name()
+                                ));
+                            }
+                            self.open_ssh_session(&session, pw);
+                        }
+                        VaultState::Locked => {
+                            self.open_vault_unlock(Some(Pending::OpenSession { session }));
+                        }
+                        VaultState::Missing => {
+                            self.open_vault_create(Some(Pending::OpenSession { session }));
+                        }
+                    }
+                } else {
+                    self.open_ssh_session(&session, None);
+                }
+            }
+        }
+    }
+
+    pub fn open_ssh_session(&mut self, session: &Session, password: Option<String>) {
+        let spec = ssh::spec_from_session(session, password);
+        let startup = spec.startup.clone();
+        let cmd = if startup.trim().is_empty() {
+            None
+        } else {
+            Some(startup.as_str())
+        };
+        let argv = ssh::ssh_argv(&spec, &self.cfg, true, cmd);
+        let envs = ssh::askpass_env(&spec);
+        let pane = match TerminalPane::spawn(
+            &argv,
+            &envs,
+            &askpass_remove_keys(),
+            None,
+            30,
+            100,
+            self.cfg.scrollback,
+        ) {
+            Ok(p) => p,
+            Err(e) => {
+                self.error_box(
+                    "Cannot start SSH",
+                    format!("{e:#}\n\nIs OpenSSH installed (package `openssh`)?\nCommand: {}", argv.join(" ")),
+                );
+                return;
+            }
+        };
+        let is_sftp = session.kind == SessionKind::Sftp;
+        self.add_tab(
+            session.display_name(),
+            TabKind::Ssh,
+            pane,
+            argv,
+            None,
+            Some(session.id.clone()),
+            Some(spec),
+        );
+        if is_sftp {
+            self.files_open = true;
+            self.ensure_files_for_active();
+            if self.files.is_some() {
+                self.focus = Focus::Files;
+            }
+        }
+    }
+
+    fn open_other_session(&mut self, session: &Session) {
+        let port = session.effective_port();
+        let host = session.host.trim().to_string();
+        let argv: Vec<String> = match session.kind {
+            SessionKind::Telnet => {
+                let Some(exe) = util::which("telnet") else {
+                    self.error_box(
+                        "Telnet client not found",
+                        "Install a telnet client (e.g. `inetutils` or `telnet` on Arch) and try again.\n\nTip: prefer SSH whenever possible.",
+                    );
+                    return;
+                };
+                vec![exe.display().to_string(), host, port.to_string()]
+            }
+            SessionKind::Serial => {
+                let baud = if session.serial_baud == 0 { 115_200 } else { session.serial_baud };
+                let baud_s = baud.to_string();
+                if let Some(p) = util::which("picocom") {
+                    vec![p.display().to_string(), "-b".into(), baud_s, host]
+                } else if let Some(p) = util::which("screen") {
+                    vec![p.display().to_string(), host, baud_s]
+                } else if let Some(p) = util::which("minicom") {
+                    vec![p.display().to_string(), "-D".into(), host, "-b".into(), baud_s]
+                } else {
+                    self.error_box(
+                        "No serial terminal found",
+                        "Install `picocom`, `screen` or `minicom` to open serial consoles.",
+                    );
+                    return;
+                }
+            }
+            _ => return,
+        };
+        let pane = match TerminalPane::spawn(
+            &argv,
+            &[],
+            &askpass_remove_keys(),
+            None,
+            30,
+            100,
+            self.cfg.scrollback,
+        ) {
+            Ok(p) => p,
+            Err(e) => {
+                self.error_box("Cannot start session", format!("{e:#}"));
+                return;
+            }
+        };
+        self.add_tab(
+            session.display_name(),
+            TabKind::Tool,
+            pane,
+            argv,
+            None,
+            Some(session.id.clone()),
+            None,
+        );
+        self.focus = Focus::Terminal;
+    }
+
+    fn launch_external(&mut self, session: &Session) {
+        if std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
+            self.error_box(
+                "No graphical display",
+                format!(
+                    "{} sessions launch an external GUI client, but neither DISPLAY nor WAYLAND_DISPLAY is set.",
+                    session.kind.label()
+                ),
+            );
+            return;
+        }
+        let host = session.host.trim().to_string();
+        let port = session.effective_port();
+        let candidates: Vec<(String, Vec<String>)> = match session.kind {
+            SessionKind::Rdp => {
+                let mut x = vec![format!("/v:{host}:{port}")];
+                if !session.user.trim().is_empty() {
+                    x.push(format!("/u:{}", session.user.trim()));
+                }
+                x.push("/cert:ignore".into());
+                vec![("xfreerdp".to_string(), x.clone()), ("wlfreerdp".to_string(), x)]
+            }
+            SessionKind::Vnc => {
+                let display = port.saturating_sub(5900);
+                let target = format!("{host}:{display}");
+                vec![("vncviewer".to_string(), vec![target])]
+            }
+            _ => Vec::new(),
+        };
+        for (prog, args) in &candidates {
+            if util::which(prog).is_some() {
+                let res = Command::new(prog)
+                    .args(args)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn();
+                match res {
+                    Ok(_) => {
+                        self.toast_info(format!("Launched {prog} for {}", session.display_name()));
+                    }
+                    Err(e) => {
+                        self.error_box("Cannot launch external client", format!("{prog}: {e}"));
+                    }
+                }
+                return;
+            }
+        }
+        let hint = match session.kind {
+            SessionKind::Rdp => "Install `freerdp` (xfreerdp / wlfreerdp) to open RDP sessions.",
+            _ => "Install `tigervnc` (vncviewer) to open VNC sessions.",
+        };
+        self.error_box(
+            &format!("{} client not found", session.kind.label()),
+            format!("{hint}\n\nTermect launches the external GUI client because RDP/VNC need a graphical display."),
+        );
+    }
+
+    pub fn reconnect_active(&mut self) {
+        let Some(tab) = self.tabs.get(self.active) else {
+            self.toast_err("No active tab to reconnect");
+            return;
+        };
+        let title = tab.title.clone();
+        let (argv, envs, cwd) = if let Some(spec) = &tab.ssh {
+            let startup = spec.startup.clone();
+            let cmd = if startup.trim().is_empty() {
+                None
+            } else {
+                Some(startup.as_str())
+            };
+            (
+                ssh::ssh_argv(spec, &self.cfg, true, cmd),
+                ssh::askpass_env(spec),
+                None,
+            )
+        } else {
+            (tab.argv.clone(), Vec::new(), tab.cwd.clone())
+        };
+        let pane = match TerminalPane::spawn(
+            &argv,
+            &envs,
+            &askpass_remove_keys(),
+            cwd.as_deref(),
+            30,
+            100,
+            self.cfg.scrollback,
+        ) {
+            Ok(p) => p,
+            Err(e) => {
+                self.error_box("Cannot reconnect", format!("{e:#}"));
+                return;
+            }
+        };
+        if let Some(tab) = self.tabs.get_mut(self.active) {
+            let old = std::mem::replace(&mut tab.pane, pane);
+            drop(old);
+            tab.logging = false;
+            tab.bell = false;
+            tab.created = Instant::now();
+        }
+        self.toast_info(format!("Reconnecting ‘{title}’…"));
+    }
+
+    pub fn toggle_logging(&mut self) {
+        let Some(tab) = self.tabs.get(self.active) else {
+            self.toast_err("No active tab");
+            return;
+        };
+        if tab.logging {
+            if let Some(tab) = self.tabs.get_mut(self.active) {
+                tab.pane.stop_log();
+                tab.logging = false;
+            }
+            let msg = if let Some(t) = self.tabs.get(self.active) {
+                format!("Stopped logging ‘{}’", t.title)
+            } else {
+                "Stopped logging".to_string()
+            };
+            self.toast_info(msg);
+            return;
+        }
+        let title = tab.title.clone();
+        let path = self
+            .log_dir()
+            .join(format!("{}-{}.log", util::sanitize_filename(&title), util::now_stamp()));
+        let header = format!(
+            "=== Termect session log: {title} — started {} ===",
+            chrono::Local::now().format("%Y-%m-%d %H:%M:%S")
+        );
+        let res = self
+            .tabs
+            .get_mut(self.active)
+            .map(|tab| tab.pane.start_log(&path, &header));
+        match res {
+            Some(Ok(())) => {
+                if let Some(tab) = self.tabs.get_mut(self.active) {
+                    tab.logging = true;
+                }
+                self.toast_info(format!("Logging ‘{title}’ to {}", path.display()));
+            }
+            Some(Err(e)) => self.toast_err(format!("Cannot open log file: {e}")),
+            None => self.toast_err("No active tab"),
+        }
+    }
+
+    pub fn copy_selection(&mut self) {
+        let text = self
+            .active_tab()
+            .and_then(|t| t.pane.selection_text());
+        match text {
+            Some(t) if !t.is_empty() => {
+                util::osc52_copy(&t);
+                let n = t.chars().count();
+                self.toast_info(format!("Copied {n} characters (OSC 52 clipboard)"));
+            }
+            _ => self.toast_err("Nothing selected — drag the mouse over terminal text first"),
+        }
+    }
+
+    // ---- sidebar -----------------------------------------------------------
+
+    fn edit_selected_session(&mut self) {
+        let Some(session) = self.selected_session().cloned() else {
+            self.toast_err("Select a session in the sidebar first (F2)");
+            return;
+        };
+        self.open_session_form(Some(&session));
+    }
+
+    fn delete_selected_session(&mut self) {
+        let Some(session) = self.selected_session().cloned() else {
+            self.toast_err("Select a session in the sidebar first (F2)");
+            return;
+        };
+        self.modal = Modal::Confirm(Confirm {
+            title: "Delete session".into(),
+            body: format!(
+                "Delete session ‘{}’?\nThis removes it from sessions.toml (stored passwords stay in the vault).",
+                session.display_name()
+            ),
+            action: ConfirmAction::DeleteSession(session.id),
+        });
+    }
+
+    pub fn sidebar_move(&mut self, delta: i32) {
+        let ids = self.sidebar_session_ids();
+        if ids.is_empty() {
+            self.selected_session = None;
+            return;
+        }
+        let cur = self
+            .selected_session
+            .as_ref()
+            .and_then(|id| ids.iter().position(|x| x == id));
+        let next = match cur {
+            Some(i) => ((i as i32 + delta).rem_euclid(ids.len() as i32)) as usize,
+            None => {
+                if delta >= 0 {
+                    0
+                } else {
+                    ids.len() - 1
+                }
+            }
+        };
+        self.selected_session = Some(ids[next].clone());
+    }
+
+    pub fn import_ssh_config(&mut self) {
+        let path = util::home().join(".ssh").join("config");
+        if !path.is_file() {
+            self.message(
+                "Import SSH config",
+                format!("{} was not found.\n\nCreate it (or add hosts with ssh) and try again.", path.display()),
+                false,
+            );
+            return;
+        }
+        let hosts = ssh::import_ssh_config(&path);
+        if hosts.is_empty() {
+            self.message(
+                "Import SSH config",
+                format!("No concrete Host entries were found in {}.", path.display()),
+                false,
+            );
+            return;
+        }
+        let mut added = 0usize;
+        let mut skipped = 0usize;
+        let mut first_new: Option<String> = None;
+        for h in hosts {
+            if self.sessions.name_exists(&h.name, "") {
+                skipped += 1;
+                continue;
+            }
+            if first_new.is_none() {
+                first_new = Some(h.id.clone());
+            }
+            self.sessions.sessions.push(h);
+            added += 1;
+        }
+        if added > 0 {
+            if let Err(e) = self.sessions.save() {
+                self.error_box("Cannot save sessions", e.to_string());
+                return;
+            }
+            if let Some(id) = first_new {
+                self.select_session_by_id(&id);
+            }
+        }
+        self.toast_info(format!("Imported {added} host(s) from ~/.ssh/config ({skipped} already present)"));
+    }
+
+    // ---- logs of tabs ------------------------------------------------------
+
+    pub fn sidebar_rows_hint(&self) -> Vec<SidebarRow> {
+        self.sidebar_model()
+    }
+
+    // ---- palette -----------------------------------------------------------
+
+    pub fn open_palette(&mut self) {
+        self.palette.open = true;
+        self.palette.query.clear();
+        self.palette.cursor = 0;
+        self.palette.sel = 0;
+        self.rebuild_palette();
+    }
+
+    pub fn close_palette(&mut self) {
+        self.palette.open = false;
+    }
+
+    pub fn rebuild_palette(&mut self) {
+        let mut items: Vec<PaletteItem> = Vec::new();
+        for a in Action::catalog() {
+            items.push(PaletteItem {
+                label: a.label(),
+                hint: self.keymap.shortcut(&a).unwrap_or_default(),
+                category: a.category().to_string(),
+                detail: String::new(),
+                action: a,
+            });
+        }
+        for s in &self.sessions.sessions {
+            items.push(PaletteItem {
+                label: format!("Open session · {}", s.display_name()),
+                hint: "session".into(),
+                category: "Sessions".into(),
+                detail: format!("{} {}", s.kind.label(), s.summary()),
+                action: Action::OpenSession(s.id.clone()),
+            });
+        }
+        for sn in &self.snippets.snippets {
+            items.push(PaletteItem {
+                label: format!("Run snippet · {}", sn.name),
+                hint: "snippet".into(),
+                category: "Snippets".into(),
+                detail: sn.command.clone(),
+                action: Action::RunSnippet(sn.id.clone()),
+            });
+        }
+        let q: String = self.palette.query.iter().collect::<String>().to_lowercase();
+        let tokens: Vec<&str> = q.split_whitespace().collect();
+        if !tokens.is_empty() {
+            items.retain(|it| {
+                let hay = format!("{} {} {} {}", it.category, it.label, it.detail, it.hint).to_lowercase();
+                tokens.iter().all(|t| is_subsequence(t, &hay))
+            });
+        }
+        self.palette.items = items;
+        if self.palette.sel >= self.palette.items.len() {
+            self.palette.sel = 0;
+        }
+        if self.palette.items.is_empty() {
+            self.palette.sel = 0;
+        }
+        if self.palette.cursor > self.palette.query.len() {
+            self.palette.cursor = self.palette.query.len();
+        }
+    }
+
+    pub fn execute_palette_selection(&mut self) {
+        let Some(item) = self.palette.items.get(self.palette.sel).cloned() else {
+            return;
+        };
+        self.palette.open = false;
+        self.dispatch(item.action);
+    }
+
+    // ---- menus -------------------------------------------------------------
+
+    pub fn open_menu(&mut self, index: Option<usize>) {
+        let menus = super::super::menu::menus();
+        let idx = index.unwrap_or(0).min(menus.len().saturating_sub(1));
+        self.menu_open = Some(idx);
+        self.menu_sel = menus[idx]
+            .items
+            .iter()
+            .position(|it| !it.separator && it.action.is_some())
+            .unwrap_or(0);
+    }
+
+    // ---- snippets ----------------------------------------------------------
+
+    pub fn open_snippet_form(&mut self, existing: Option<&super::Snippet>) {
+        let s = existing.cloned().unwrap_or_default();
+        let fields = vec![
+            super::Field::text("Name", &s.name, "e.g. disk usage"),
+            super::Field::text("Command", &s.command, "e.g. df -h"),
+            super::Field::choice("Send Enter", &["no", "yes"], if s.send_enter { "yes" } else { "no" }),
+        ];
+        let kind = FormKind::Snippet {
+            id: existing.map(|e| e.id.clone()),
+        };
+        self.modal = Modal::Form(FormState::new(
+            if existing.is_some() { "Edit snippet" } else { "New command snippet" },
+            kind,
+            fields,
+            "Snippets appear in the command palette and run in the active terminal (or all tabs with multi-exec).",
+        ));
+    }
+
+    pub fn run_snippet(&mut self, id: &str) {
+        let Some(sn) = self.snippets.get(id).cloned() else {
+            self.toast_err("Snippet not found");
+            return;
+        };
+        let mut text = sn.command.clone();
+        if sn.send_enter {
+            text.push('\r');
+        }
+        if self.tabs.is_empty() {
+            self.toast_err("No terminal tab open");
+            return;
+        }
+        self.send_bytes(text.as_bytes());
+        let name = sn.name.clone();
+        self.toast_info(format!("Ran snippet ‘{name}’"));
+    }
+
+    // ---- tool forms --------------------------------------------------------
+
+    pub fn open_tool_form(&mut self, tool: Tool) {
+        let fields: Vec<super::Field> = tool
+            .fields()
+            .into_iter()
+            .map(|(label, default)| super::Field::text(label, default, ""))
+            .collect();
+        self.modal = Modal::Form(FormState::new(
+            &format!("Tool · {}", tool.label()),
+            FormKind::Tool(tool),
+            fields,
+            tool.description(),
+        ));
+    }
+
+    // ---- vault -------------------------------------------------------------
+
+    pub fn lock_vault(&mut self) {
+        match self.vault {
+            VaultState::Unlocked(_) => {
+                self.vault = VaultState::Locked;
+                self.pending = None;
+                self.toast_info("Password vault locked");
+            }
+            VaultState::Locked => self.toast_info("Vault is already locked"),
+            VaultState::Missing => self.toast_info("No password vault yet — use Session ▸ Change vault password to create one"),
+        }
+    }
+
+    pub fn open_vault_unlock(&mut self, pending: Option<Pending>) {
+        self.pending = pending;
+        let fields = vec![super::Field::secret("Master password", "", "vault master password")];
+        self.modal = Modal::Form(FormState::new(
+            "Unlock password vault",
+            FormKind::VaultUnlock,
+            fields,
+            "Unlocks stored session passwords for this run. Esc cancels.",
+        ));
+    }
+
+    pub fn open_vault_create(&mut self, pending: Option<Pending>) {
+        self.pending = pending;
+        let fields = vec![
+            super::Field::secret("Master password", "", "at least 4 characters"),
+            super::Field::secret("Confirm password", "", "repeat master password"),
+        ];
+        self.modal = Modal::Form(FormState::new(
+            "Create password vault",
+            FormKind::VaultCreate,
+            fields,
+            "The vault is encrypted with Argon2id + ChaCha20-Poly1305 and stored in vault.json.",
+        ));
+    }
+
+    pub fn open_vault_change_form(&mut self) {
+        match &self.vault {
+            VaultState::Unlocked(_) => {
+                let fields = vec![
+                    super::Field::secret("New master password", "", "at least 4 characters"),
+                    super::Field::secret("Confirm password", "", "repeat new password"),
+                ];
+                self.modal = Modal::Form(FormState::new(
+                    "Change vault master password",
+                    FormKind::VaultChange,
+                    fields,
+                    "Re-encrypts the vault with the new master password.",
+                ));
+            }
+            VaultState::Locked => self.open_vault_unlock(None),
+            VaultState::Missing => self.open_vault_create(None),
+        }
+    }
+
+    /// Run the follow-up action that was waiting for the vault to unlock.
+    pub fn process_pending(&mut self) {
+        let Some(p) = self.pending.take() else {
+            self.modal = Modal::None;
+            return;
+        };
+        match p {
+            Pending::SaveSession {
+                session,
+                password,
+                open,
+            } => {
+                if let VaultState::Unlocked(v) = &mut self.vault {
+                    if let Err(e) = v.set(&session.vault_password_key(), &password) {
+                        self.error_box("Cannot save password", e.to_string());
+                        return;
+                    }
+                }
+                if let Err(e) = self.sessions.update(session.clone()) {
+                    self.error_box("Cannot save session", e.to_string());
+                    return;
+                }
+                self.select_session_by_id(&session.id);
+                self.modal = Modal::None;
+                let name = session.display_name();
+                self.toast_info(format!("Session ‘{name}’ saved"));
+                if open {
+                    self.open_session_inner(&session, Some(password));
+                }
+            }
+            Pending::OpenSession { session } => {
+                let key = session.vault_password_key();
+                let pw = match &self.vault {
+                    VaultState::Unlocked(v) => v.get(&key).map(|s| s.to_string()),
+                    _ => None,
+                };
+                self.modal = Modal::None;
+                if pw.is_none() {
+                    self.toast_info(format!(
+                        "No stored password for ‘{}’ — log in in the terminal",
+                        session.display_name()
+                    ));
+                }
+                self.open_session_inner(&session, pw);
+            }
+        }
+    }
+
+    /// Open a session with an already-resolved password (never touches the vault).
+    pub fn open_session_inner(&mut self, session: &Session, password: Option<String>) {
+        match session.kind {
+            SessionKind::Ssh | SessionKind::Sftp => self.open_ssh_session(session, password),
+            SessionKind::Local => self.open_local_session(session),
+            _ => self.open_session(session.clone()),
+        }
+    }
+}

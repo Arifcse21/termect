@@ -1,0 +1,202 @@
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use crate::util;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub theme: String,
+    pub scrollback: usize,
+    pub mouse: bool,
+    pub sidebar: bool,
+    pub sidebar_width: u16,
+    pub files_panel: bool,
+    pub files_width: u16,
+    pub leader: String,
+    pub confirm_close: bool,
+    pub close_tab_on_exit: bool,
+    pub bell: bool,
+    pub download_dir: String,
+    pub ssh: SshSettings,
+    pub logging: LoggingSettings,
+    /// chord -> action id, e.g. "ctrl+shift+t" = "new-tab"
+    pub keybindings: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SshSettings {
+    pub control_master: bool,
+    pub control_persist: u32,
+    pub connect_timeout: u32,
+    pub server_alive: u32,
+    pub extra_args: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LoggingSettings {
+    pub enabled: bool,
+    pub dir: String,
+    pub timestamps: bool,
+}
+
+impl Default for SshSettings {
+    fn default() -> Self {
+        Self {
+            control_master: true,
+            control_persist: 600,
+            connect_timeout: 12,
+            server_alive: 30,
+            extra_args: Vec::new(),
+        }
+    }
+}
+
+impl Default for LoggingSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            dir: util::data_dir().join("logs").to_string_lossy().to_string(),
+            timestamps: false,
+        }
+    }
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            theme: "midnight".into(),
+            scrollback: 10_000,
+            mouse: true,
+            sidebar: true,
+            sidebar_width: 30,
+            files_panel: false,
+            files_width: 44,
+            leader: "ctrl+b".into(),
+            confirm_close: true,
+            close_tab_on_exit: false,
+            bell: true,
+            download_dir: util::home().join("Downloads").to_string_lossy().to_string(),
+            ssh: SshSettings::default(),
+            logging: LoggingSettings::default(),
+            keybindings: default_keybindings(),
+        }
+    }
+}
+
+pub fn default_keybindings() -> BTreeMap<String, String> {
+    let pairs: &[(&str, &str)] = &[
+        ("f1", "help"),
+        ("f2", "toggle-sidebar"),
+        ("f3", "toggle-files"),
+        ("f4", "tunnels"),
+        ("f5", "refresh-files"),
+        ("f6", "focus-next"),
+        ("f9", "menu"),
+        ("ctrl+p", "palette"),
+        ("ctrl+shift+p", "palette"),
+        ("ctrl+shift+t", "new-tab"),
+        ("ctrl+shift+n", "new-session"),
+        ("ctrl+shift+o", "quick-connect"),
+        ("ctrl+shift+w", "close-tab"),
+        ("ctrl+shift+q", "quit"),
+        ("ctrl+shift+e", "toggle-sidebar"),
+        ("ctrl+shift+f", "toggle-files"),
+        ("ctrl+shift+m", "toggle-multi"),
+        ("ctrl+shift+l", "toggle-log"),
+        ("ctrl+shift+k", "clear"),
+        ("ctrl+shift+c", "copy"),
+        ("ctrl+shift+v", "paste"),
+        ("ctrl+shift+r", "reconnect"),
+        ("ctrl+shift+i", "import-ssh"),
+        ("ctrl+shift+s", "save-session"),
+        ("ctrl+shift+u", "upload"),
+        ("ctrl+shift+d", "download"),
+        ("ctrl+tab", "next-tab"),
+        ("ctrl+shift+tab", "prev-tab"),
+        ("alt+1", "tab-1"),
+        ("alt+2", "tab-2"),
+        ("alt+3", "tab-3"),
+        ("alt+4", "tab-4"),
+        ("alt+5", "tab-5"),
+        ("alt+6", "tab-6"),
+        ("alt+7", "tab-7"),
+        ("alt+8", "tab-8"),
+        ("alt+9", "tab-9"),
+        ("alt+left", "prev-tab"),
+        ("alt+right", "next-tab"),
+        ("shift+up", "scroll-up"),
+        ("shift+down", "scroll-down"),
+        ("shift+pageup", "page-up"),
+        ("shift+pagedown", "page-down"),
+        ("ctrl+shift+home", "scroll-top"),
+        ("ctrl+shift+end", "scroll-bottom"),
+        ("leader+t", "new-tab"),
+        ("leader+n", "new-session"),
+        ("leader+o", "quick-connect"),
+        ("leader+w", "close-tab"),
+        ("leader+p", "palette"),
+        ("leader+s", "toggle-sidebar"),
+        ("leader+f", "toggle-files"),
+        ("leader+m", "toggle-multi"),
+        ("leader+l", "toggle-log"),
+        ("leader+r", "reconnect"),
+        ("leader+h", "help"),
+        ("leader+q", "quit"),
+        ("leader+1", "tab-1"),
+        ("leader+2", "tab-2"),
+        ("leader+3", "tab-3"),
+        ("leader+4", "tab-4"),
+        ("leader+5", "tab-5"),
+        ("leader+6", "tab-6"),
+        ("leader+7", "tab-7"),
+        ("leader+8", "tab-8"),
+        ("leader+9", "tab-9"),
+        ("leader+right", "next-tab"),
+        ("leader+left", "prev-tab"),
+        ("leader+g", "tunnels"),
+        ("leader+e", "focus-files"),
+    ];
+    let mut map = BTreeMap::new();
+    for (k, v) in pairs {
+        map.insert((*k).to_string(), (*v).to_string());
+    }
+    map
+}
+
+impl Config {
+    pub fn path() -> PathBuf {
+        util::config_dir().join("config.toml")
+    }
+
+    pub fn load() -> Self {
+        let mut cfg: Config = match std::fs::read_to_string(Self::path()) {
+            Ok(s) => toml::from_str(&s).unwrap_or_default(),
+            Err(_) => Config::default(),
+        };
+        for (k, v) in default_keybindings() {
+            cfg.keybindings.entry(k).or_insert(v);
+        }
+        if cfg.scrollback < 100 {
+            cfg.scrollback = 100;
+        }
+        cfg
+    }
+
+    pub fn save(&self) -> anyhow::Result<()> {
+        let path = Self::path();
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let s = toml::to_string_pretty(self)?;
+        util::write_secure(&path, s.as_bytes())?;
+        Ok(())
+    }
+
+    pub fn log_dir(&self) -> PathBuf {
+        util::expand_tilde(&self.logging.dir)
+    }
+}
