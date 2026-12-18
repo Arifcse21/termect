@@ -180,5 +180,5 @@ if [ "${TERMECT_PURGE:-0}" = "1" ]; then
     fi
 else
     log "User data was preserved (config, sessions, vault, logs, caches)."
-    log "Use TERMECT_PURGE=1 when running the uninstaller to remove it too."
+    log "To remove it too, reinstall and run the uninstaller with TERMECT_PURGE=1, or delete the Termect config/data/cache directories manually."
 fi

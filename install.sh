@@ -326,4 +326,6 @@ esac
 
 log "Uninstaller copied to $uninstaller_dest"
 log "Run 'termect' to start."
-log "To uninstall later, run: $uninstaller_dest"
+log "To uninstall later: $uninstaller_dest"
+log "To also remove config, sessions, vault, logs and caches:"
+log "  TERMECT_PURGE=1 $uninstaller_dest"
