@@ -36,7 +36,9 @@ jobs:
             musl: false
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
+        env:
+          GIT_DEFAULT_HASH: sha256
 
       - name: Install Rust target
         shell: bash
@@ -77,7 +79,7 @@ jobs:
           ls -lh "dist/termect-${{ matrix.target }}.tar.gz"
 
       - name: Upload archive
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: termect-${{ matrix.target }}
           path: dist/termect-${{ matrix.target }}.tar.gz
@@ -92,10 +94,12 @@ jobs:
       contents: write
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
+        env:
+          GIT_DEFAULT_HASH: sha256
 
       - name: Download archives
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
