@@ -1,6 +1,6 @@
 # Termect
 
-A terminal workspace for Linux that runs **inside your terminal** (TUI):
+A workspace that runs **inside your terminal** (TUI):
 tabs, SSH, SFTP, S3, tunnels, an encrypted vault and network tools in one place.
 Built with Rust, [ratatui](https://ratatui.rs) and [vt100](https://crates.io/crates/vt100),
 with mouse and keyboard support.

@@ -1,6 +1,6 @@
 # Termect Roadmap
 
-Termect aims to be a complete all-in-one terminal workspace for Linux, implemented as a TUI.
+Termect aims to be a complete all-in-one terminal workspace, implemented as a TUI.
 This file tracks what is implemented, what is approximated with external tools, and
 what is still planned.
 

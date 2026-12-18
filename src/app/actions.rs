@@ -94,7 +94,7 @@ impl App {
             Action::Menu => self.open_menu(None),
             Action::About => {
                 let body = format!(
-                    "Termect {}\n\nAn all-in-one terminal workspace for Linux, in the terminal.\n\n• Tabs with local shells, SSH, telnet, serial and network tools\n• SFTP and S3 file browsers with upload/download\n• SSH port forwarding manager (-L / -R / -D)\n• Encrypted credential vault (Argon2id + ChaCha20-Poly1305)\n• Multi-exec, session logging, snippets, command palette, mouse support\n\nBuilt with Rust, ratatui and OpenSSH.",
+                    "Termect {}\n\nAn all-in-one workspace, in the terminal.\n\n• Tabs with local shells, SSH, telnet, serial and network tools\n• SFTP and S3 file browsers with upload/download\n• SSH port forwarding manager (-L / -R / -D)\n• Encrypted credential vault (Argon2id + ChaCha20-Poly1305)\n• Multi-exec, session logging, snippets, command palette, mouse support\n\nBuilt with Rust, ratatui and OpenSSH.",
                     env!("CARGO_PKG_VERSION")
                 );
                 self.modal = Modal::Message {

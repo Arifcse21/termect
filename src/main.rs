@@ -19,7 +19,7 @@ mod util;
 
 use clap::Parser;
 
-/// Termect — an all-in-one terminal workspace for Linux, in the terminal.
+/// Termect — an all-in-one terminal workspace, in the terminal.
 #[derive(Parser, Debug)]
 #[command(name = "termect", version, about, long_about = None)]
 struct Cli {
