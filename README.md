@@ -95,7 +95,7 @@ asks for the RDP password in an in-app prompt before launching.
 ## Requirements
 
 - Linux (x86_64 or aarch64), or Windows via WSL
-- Rust toolchain (stable, via [rustup](https://rustup.rs))
+- Rust toolchain (stable, via [rustup](https://rustup.rs)) — only needed when building from source
 - OpenSSH client (`ssh`, `sftp`) on `PATH`
 - A terminal with reasonable Unicode/256-color support. For Ctrl+Shift shortcuts,
   and to avoid collisions between terminal shortcuts and app input, a terminal
@@ -111,22 +111,22 @@ asks for the RDP password in an in-app prompt before launching.
 ### One-line installer (Linux, macOS, WSL)
 
 ```sh
-curl -fsSL https://arifcse21.com/install.sh | sh
+curl -fsSL https://termect.arifcse21.com/install.sh | sh
 ```
 
 The script detects your OS and architecture (`x86_64` / `aarch64` Linux glibc or
 musl, and `x86_64` / `aarch64` macOS), downloads the matching
-`termect-<target>.tar.gz` from `https://arifcse21.com/releases/latest/` (falling
+`termect-<target>.tar.gz` from `https://termect.arifcse21.com/releases/latest/` (falling
 back to GitHub Releases), verifies `SHA256SUMS` when present, and installs
-`termect` to `~/.local/bin` (or `/usr/local/bin` when run as root). If no
-prebuilt archive is available it falls back to cloning the repository and
-running `cargo build --release --locked` when Cargo is installed.
+`termect` to `~/.local/bin` (or `/usr/local/bin` when run as root). It installs
+prebuilt binaries only — Rust/Cargo is not needed. If no prebuilt archive is
+available for your platform, the installer exits with an error.
 
 **Windows:** Termect currently needs Unix PTYs, so native Windows is not
 supported. Install and run it inside [WSL](https://learn.microsoft.com/windows/wsl/):
 
 ```sh
-wsl sh -c "curl -fsSL https://arifcse21.com/install.sh | sh"
+wsl sh -c "curl -fsSL https://termect.arifcse21.com/install.sh | sh"
 ```
 
 From Git Bash / MSYS2 / Cygwin, the installer automatically delegates to
@@ -139,12 +139,29 @@ Installer environment overrides:
 | --- | --- |
 | `TERMECT_VERSION` | `latest` (default) or a release tag such as `v0.1.0` |
 | `TERMECT_INSTALL_DIR` | install directory (default: `~/.local/bin`, or `/usr/local/bin` as root) |
-| `TERMECT_SITE_URL` | site hosting `install.sh` and releases (default: `https://arifcse21.com`) |
+| `TERMECT_SITE_URL` | site hosting `install.sh` and releases (default: `https://termect.arifcse21.com`) |
 | `TERMECT_RELEASE_BASE_URL` | exact base URL containing `termect-<target>.tar.gz` and `SHA256SUMS` |
-| `TERMECT_FORCE_SOURCE=1` | skip prebuilt archives and build from source |
 | `TERMECT_REQUIRE_CHECKSUM=1` | fail if `SHA256SUMS` is missing |
 | `TERMECT_NO_WSL=1` | do not auto-delegate from Git Bash to WSL |
 | `TERMECT_WSL_DISTRO` | specific WSL distribution to install into |
+
+### Uninstall
+
+```sh
+curl -fsSL https://termect.arifcse21.com/termect-uninstall.sh | sh
+```
+
+The uninstaller removes the installed `termect` binary and leaves your
+configuration, sessions, vault, logs and caches untouched. To remove those as
+well:
+
+```sh
+curl -fsSL https://termect.arifcse21.com/termect-uninstall.sh | TERMECT_PURGE=1 sh
+```
+
+If Termect was installed into a custom directory, pass the same
+`TERMECT_INSTALL_DIR`. On Windows, run the command inside WSL; from Git Bash the
+script delegates to `wsl.exe` automatically.
 
 ### From source
 
@@ -351,20 +368,24 @@ cargo build --release
 
 ### Hosting releases for the installer
 
-Serve `install.sh` at `https://arifcse21.com/install.sh` and place release
-archives plus checksums at:
+Serve `install.sh` and `termect-uninstall.sh` at:
 
-- `https://arifcse21.com/releases/latest/termect-<target>.tar.gz`
-- `https://arifcse21.com/releases/latest/SHA256SUMS`
-- versioned: `https://arifcse21.com/releases/v<version>/...`
+- `https://termect.arifcse21.com/install.sh`
+- `https://termect.arifcse21.com/termect-uninstall.sh`
+
+Place release archives plus checksums at:
+
+- `https://termect.arifcse21.com/releases/latest/termect-<target>.tar.gz`
+- `https://termect.arifcse21.com/releases/latest/SHA256SUMS`
+- versioned: `https://termect.arifcse21.com/releases/v<version>/...`
 
 Each archive must contain an executable named `termect`. Supported target names
 are `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`,
 `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`,
 `x86_64-apple-darwin` and `aarch64-apple-darwin`. `SHA256SUMS` uses the standard
-`sha256sum` format (`<hash>  <filename>`). The installer falls back to the same
-assets under `https://github.com/Arifcse21/termect/releases/...` and then to a
-source build.
+`sha256sum` format (`<hash>  <filename>`). The installer checks the domain URL
+first, then falls back to the same assets under
+`https://github.com/Arifcse21/termect/releases/...`.
 
 The codebase is a single binary crate:
 

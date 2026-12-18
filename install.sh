@@ -1,25 +1,24 @@
 #!/bin/sh
 # Termect one-line installer for Linux, macOS and WSL.
 #
-#   curl -fsSL https://arifcse21.com/install.sh | sh
+#   curl -fsSL https://termect.arifcse21.com/install.sh | sh
 #
 # Environment overrides:
 #   TERMECT_VERSION            latest (default) or a release tag such as v0.1.0
 #   TERMECT_INSTALL_DIR        install directory (default: ~/.local/bin, or
 #                              /usr/local/bin when run as root)
 #   TERMECT_SITE_URL           site hosting install.sh and releases (default:
-#                              https://arifcse21.com)
+#                              https://termect.arifcse21.com)
 #   TERMECT_RELEASE_BASE_URL   exact base URL containing termect-<target>.tar.gz
 #                              and SHA256SUMS
 #   TERMECT_REPO               GitHub owner/repo fallback (default:
 #                              Arifcse21/termect)
-#   TERMECT_FORCE_SOURCE=1     skip prebuilt archives and build from source
 #   TERMECT_REQUIRE_CHECKSUM=1 fail if SHA256SUMS is missing
 #   TERMECT_NO_WSL=1           do not auto-delegate from Git Bash to WSL
 #   TERMECT_WSL_DISTRO         specific WSL distribution to use
 set -eu
 
-SITE_URL="${TERMECT_SITE_URL:-https://arifcse21.com}"
+SITE_URL="${TERMECT_SITE_URL:-https://termect.arifcse21.com}"
 SITE_URL="${SITE_URL%/}"
 REPO="${TERMECT_REPO:-Arifcse21/termect}"
 VERSION="${TERMECT_VERSION:-latest}"
@@ -231,43 +230,16 @@ else
 https://github.com/$REPO/releases/$github_path"
 fi
 
-if [ "${TERMECT_FORCE_SOURCE:-0}" != "1" ]; then
-    log "Looking for Termect for $target..."
-    for base in $release_bases; do
-        if try_release_base "$base"; then
-            log "Downloaded $asset"
-            break
-        fi
-    done
-fi
+log "Looking for Termect for $target..."
+for base in $release_bases; do
+    if try_release_base "$base"; then
+        log "Downloaded $asset"
+        break
+    fi
+done
 
 if [ -z "$bin_path" ]; then
-    have cargo || die "no prebuilt binary is available for $target and Cargo/Rust is not installed. Install Rust from https://rustup.rs, or publish $asset and SHA256SUMS under $SITE_URL/releases/$release_path"
-
-    log "No prebuilt binary available; building from source with Cargo..."
-    src_dir="$tmpdir/src"
-    if have git; then
-        if [ "$VERSION" = "latest" ]; then
-            git clone --depth 1 "https://github.com/$REPO.git" "$src_dir" </dev/null >&2 \
-                || die "failed to clone https://github.com/$REPO.git"
-        else
-            git clone --depth 1 --branch "$VERSION" "https://github.com/$REPO.git" "$src_dir" </dev/null >&2 \
-                || die "failed to clone https://github.com/$REPO.git at $VERSION"
-        fi
-    else
-        if [ "$VERSION" = "latest" ]; then
-            src_url="https://github.com/$REPO/archive/refs/heads/main.tar.gz"
-        else
-            src_url="https://github.com/$REPO/archive/refs/tags/$VERSION.tar.gz"
-        fi
-        log "Downloading source from $src_url"
-        download "$src_url" "$tmpdir/source.tar.gz" || die "failed to download source"
-        mkdir -p "$src_dir"
-        tar -xzf "$tmpdir/source.tar.gz" -C "$src_dir" --strip-components=1 </dev/null \
-            || die "failed to extract source"
-    fi
-    (cd "$src_dir" && cargo build --release --locked </dev/null >&2)
-    bin_path="$src_dir/target/release/termect"
+    die "no prebuilt binary available for $target. Tried: $release_bases"
 fi
 
 [ -f "$bin_path" ] || die "no termect binary found after installation step"
@@ -301,3 +273,4 @@ case ":${PATH:-}:" in
 esac
 
 log "Run 'termect' to start."
+log "To uninstall later: curl -fsSL $SITE_URL/termect-uninstall.sh | sh"
