@@ -209,7 +209,7 @@ fn draw_welcome(f: &mut Frame, rect: Rect, theme: &Theme) {
         logo.push(vec![("Termect".to_string(), accent)]);
     }
     logo.push(vec![]);
-    logo.push(vec![("terminal workspace · SSH · SFTP · tunnels".to_string(), dim)]);
+    logo.push(vec![("terminal workspace · SSH · SFTP · S3 · tunnels".to_string(), dim)]);
     logo.push(vec![]);
     logo.push(vec![
         ("Ctrl+Shift+T".to_string(), key),
@@ -233,7 +233,7 @@ fn draw_welcome(f: &mut Frame, rect: Rect, theme: &Theme) {
     ]);
     logo.push(vec![]);
     logo.push(vec![(
-        "F1 help · F2 sidebar · F3 SFTP · F4 tunnels · F9 menu".to_string(),
+        "F1 help · F2 sidebar · F3 files · F4 tunnels · F9 menu".to_string(),
         accent2,
     )]);
 

@@ -5,6 +5,7 @@ mod app;
 mod config;
 mod input;
 mod menu;
+mod s3;
 mod secrets;
 mod session;
 mod sftp;

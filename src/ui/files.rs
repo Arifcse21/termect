@@ -4,6 +4,7 @@ use ratatui::text::Line;
 use ratatui::Frame;
 
 use crate::app::{App, FileBtn, Hit, JobState};
+use crate::s3;
 use crate::theme::Theme;
 use crate::util;
 
@@ -23,7 +24,11 @@ pub fn render(app: &mut App, f: &mut Frame, area: Rect, focused: bool, theme: &T
 
     let Some(fb) = app.files.as_mut() else { return };
 
-    let title = format!("SFTP · {}", fb.label);
+    let title = if fb.is_s3() {
+        format!("S3 · {}", fb.label)
+    } else {
+        format!("SFTP · {}", fb.label)
+    };
     let title = util::truncate(&title, area.width.saturating_sub(2).max(1) as usize);
     let block = panel_block(&title, focused, theme).title_bottom(
         Line::from(" ↑↓ move · Enter open · F5 refresh ")
@@ -45,7 +50,7 @@ pub fn render(app: &mut App, f: &mut Frame, area: Rect, focused: bool, theme: &T
     let mut hits: Vec<(Rect, Hit)> = Vec::new();
     let mut y = inner.y;
 
-    // ---- header: current remote directory + loading -----------------------
+    // ---- header: current directory/prefix URI + loading -------------------
     if y < inner.bottom() {
         let loading_text = "⟳ loading…";
         let lw = if fb.loading {
@@ -53,7 +58,17 @@ pub fn render(app: &mut App, f: &mut Frame, area: Rect, focused: bool, theme: &T
         } else {
             0
         };
-        let cwd = if fb.cwd.is_empty() { "~" } else { fb.cwd.as_str() };
+        let cwd = if fb.is_s3() {
+            if fb.cwd.is_empty() {
+                "s3:// (buckets)".to_string()
+            } else {
+                s3::display_uri(&fb.cwd)
+            }
+        } else if fb.cwd.is_empty() {
+            "~".to_string()
+        } else {
+            fb.cwd.clone()
+        };
         let text = format!(" {cwd}");
         let cw = inner.width.saturating_sub(lw);
         put(
@@ -82,16 +97,27 @@ pub fn render(app: &mut App, f: &mut Frame, area: Rect, focused: bool, theme: &T
 
     // ---- toolbar ----------------------------------------------------------
     if y < inner.bottom() {
-        let buttons: [(FileBtn, &str, bool); 8] = [
-            (FileBtn::Up, "↑", false),
-            (FileBtn::Refresh, "⟳", false),
-            (FileBtn::Hidden, "◉", fb.show_hidden),
-            (FileBtn::Upload, "⬆", false),
-            (FileBtn::Download, "⬇", false),
-            (FileBtn::NewDir, "＋", false),
-            (FileBtn::Rename, "✎", false),
-            (FileBtn::Delete, "✕", false),
-        ];
+        let buttons: Vec<(FileBtn, &str, bool)> = if fb.is_s3() {
+            vec![
+                (FileBtn::Up, "↑", false),
+                (FileBtn::Refresh, "⟳", false),
+                (FileBtn::Hidden, "◉", fb.show_hidden),
+                (FileBtn::Upload, "⬆", false),
+                (FileBtn::Download, "⬇", false),
+                (FileBtn::Delete, "✕", false),
+            ]
+        } else {
+            vec![
+                (FileBtn::Up, "↑", false),
+                (FileBtn::Refresh, "⟳", false),
+                (FileBtn::Hidden, "◉", fb.show_hidden),
+                (FileBtn::Upload, "⬆", false),
+                (FileBtn::Download, "⬇", false),
+                (FileBtn::NewDir, "＋", false),
+                (FileBtn::Rename, "✎", false),
+                (FileBtn::Delete, "✕", false),
+            ]
+        };
         let mut tx = inner.x;
         for (btn, label, active) in buttons {
             if tx >= inner.right() {
@@ -187,6 +213,7 @@ pub fn render(app: &mut App, f: &mut Frame, area: Rect, focused: bool, theme: &T
     let loading = fb.loading;
     let initialized = fb.initialized;
     let has_error = fb.error.is_some();
+    let is_s3 = fb.is_s3();
 
     if list_rect.height > 0 && list_rect.width > 0 {
         let visible = fb.visible();
@@ -311,22 +338,36 @@ pub fn render(app: &mut App, f: &mut Frame, area: Rect, focused: bool, theme: &T
         }
 
         if visible.is_empty() && !loading && initialized && !has_error && list_rect.height >= 2 {
+            let empty = if fb.is_s3() {
+                if fb.cwd.is_empty() {
+                    "(no buckets available)"
+                } else {
+                    "(empty prefix)"
+                }
+            } else {
+                "(empty directory)"
+            };
             put(
                 buf,
                 list_rect.x + 2,
                 list_rect.y + 1,
                 list_rect.width.saturating_sub(2),
-                "(empty directory)",
+                empty,
                 Style::default().bg(theme.panel).fg(theme.dim),
             );
         }
         if loading && !initialized && list_rect.height >= 2 {
+            let msg = if is_s3 {
+                "Loading S3…"
+            } else {
+                "Loading remote directory…"
+            };
             put(
                 buf,
                 list_rect.x + 2,
                 list_rect.y + 1,
                 list_rect.width.saturating_sub(2),
-                "Loading remote directory…",
+                msg,
                 Style::default().bg(theme.panel).fg(theme.warn),
             );
         }
@@ -341,6 +382,8 @@ pub fn render(app: &mut App, f: &mut Frame, area: Rect, focused: bool, theme: &T
         );
         let hint = if running > 0 {
             format!(" ⇅ {running} transfer(s) running · t transfers · F5 refresh")
+        } else if is_s3 {
+            " ↑ up · Enter open · u upload · d download · x del · h hidden · r refresh · t transfers".to_string()
         } else {
             " ↑ up · Enter open · u upload · d download · n dir · m rename · x del · h hidden · r refresh · t transfers".to_string()
         };

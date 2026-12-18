@@ -29,6 +29,7 @@ use crate::config::Config;
 use crate::input::{Action, Keymap};
 use crate::secrets::VaultState;
 use crate::session::{Session, SessionStore};
+use crate::s3::S3Spec;
 use crate::sftp::{FileEntry, TransferKind, TransferOutcome, TransferProgress};
 use crate::ssh::SshSpec;
 use crate::term::TerminalPane;
@@ -36,6 +37,8 @@ use crate::theme::Theme;
 use crate::tools::Tool;
 use crate::tunnel::{TunnelManager, TunnelStore};
 use crate::util;
+
+use self::forms::SessionFormCache;
 
 // ---------------------------------------------------------------------------
 // Snippets
@@ -139,10 +142,17 @@ pub struct Tab {
     pub created: Instant,
 }
 
+#[derive(Clone)]
+pub enum BrowserBackend {
+    Sftp(SshSpec),
+    S3(S3Spec),
+}
+
 pub struct FileBrowser {
+    /// Browser owner tab id. S3 browsers are global and use id 0.
     pub tab_id: usize,
     pub label: String,
-    pub spec: SshSpec,
+    pub backend: BrowserBackend,
     pub cwd: String,
     pub entries: Vec<FileEntry>,
     pub selected: usize,
@@ -156,11 +166,11 @@ pub struct FileBrowser {
 }
 
 impl FileBrowser {
-    pub fn new(tab_id: usize, spec: SshSpec, label: String) -> Self {
+    pub fn new_sftp(tab_id: usize, spec: SshSpec, label: String) -> Self {
         Self {
             tab_id,
             label,
-            spec,
+            backend: BrowserBackend::Sftp(spec),
             cwd: String::new(),
             entries: Vec::new(),
             selected: 0,
@@ -172,6 +182,28 @@ impl FileBrowser {
             pending_path: None,
             rx: None,
         }
+    }
+
+    pub fn new_s3(label: String, spec: S3Spec, start_path: String) -> Self {
+        Self {
+            tab_id: 0,
+            label,
+            backend: BrowserBackend::S3(spec),
+            cwd: crate::s3::normalize_path(&start_path),
+            entries: Vec::new(),
+            selected: 0,
+            scroll: 0,
+            show_hidden: false,
+            loading: false,
+            initialized: false,
+            error: None,
+            pending_path: None,
+            rx: None,
+        }
+    }
+
+    pub fn is_s3(&self) -> bool {
+        matches!(self.backend, BrowserBackend::S3(_))
     }
 
     pub fn visible(&self) -> Vec<&FileEntry> {
@@ -344,8 +376,10 @@ impl Field {
 
 #[derive(Clone, Debug)]
 pub enum FormKind {
-    Session { id: Option<String> },
+    Session { id: Option<String>, cache: SessionFormCache },
     QuickConnect,
+    RdpPassword { session: Box<Session> },
+    S3Secret { session: Box<Session> },
     Tunnel { id: Option<String> },
     Tool(Tool),
     VaultUnlock,
@@ -371,6 +405,8 @@ impl FormKind {
         match self {
             FormKind::Session { .. } => "Save",
             FormKind::QuickConnect => "Connect",
+            FormKind::RdpPassword { .. } => "Connect",
+            FormKind::S3Secret { .. } => "Open",
             FormKind::Tunnel { .. } => "Save & start",
             FormKind::Tool(_) => "Run",
             FormKind::VaultUnlock => "Unlock",
@@ -508,6 +544,7 @@ pub enum Hit {
     TransferClose,
     TransferCancel(u64),
     TransferRow(usize),
+    VaultBadge,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -836,7 +873,8 @@ impl App {
     pub fn select_tab_index(&mut self, idx: usize) {
         if idx < self.tabs.len() {
             self.active = idx;
-            if self.focus == Focus::Files && self.tabs[idx].ssh.is_none() {
+            let s3_browser = self.files.as_ref().map(|f| f.is_s3()).unwrap_or(false);
+            if self.focus == Focus::Files && self.tabs[idx].ssh.is_none() && !s3_browser {
                 self.focus = Focus::Terminal;
             }
             self.ensure_files_for_active();

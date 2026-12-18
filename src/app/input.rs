@@ -8,8 +8,6 @@ use ratatui::layout::Rect;
 use crate::input::{chord_from_event, Action};
 use crate::menu;
 use crate::term::encode_key;
-use crate::util;
-
 use super::{
     App, Drag, Focus, FormKind, FormState, Hit, Modal,
 };
@@ -545,7 +543,15 @@ impl App {
                     self.select_session_by_id(&id);
                     self.focus = Focus::Sidebar;
                     self.filter_editing = false;
-                    if is_double {
+                    // External clients (RDP/VNC) open on a single click. Ignore
+                    // the second click of a double-click so they don't launch twice.
+                    let launches_on_click = self
+                        .sessions
+                        .get(&id)
+                        .map(|s| s.kind.launches_externally())
+                        .unwrap_or(false);
+                    let open_now = if launches_on_click { !is_double } else { is_double };
+                    if open_now {
                         self.open_session_by_id(&id);
                     }
                 }
@@ -610,6 +616,7 @@ impl App {
                         self.transfer_sel = idx;
                     }
                 }
+                Hit::VaultBadge => self.dispatch(Action::UnlockVault),
                 _ => {}
             }
             return;
@@ -654,6 +661,7 @@ impl App {
             }
             _ => {}
         }
+        self.sync_session_form_fields();
         let _ = m;
     }
 
@@ -757,9 +765,7 @@ impl App {
                 let text = self.active_tab().and_then(|t| t.pane.selection_text());
                 if let Some(t) = text {
                     if !t.is_empty() {
-                        util::osc52_copy(&t);
-                        let n = t.chars().count();
-                        self.toast_info(format!("Copied {n} characters (OSC 52 clipboard)"));
+                        self.copy_text_to_clipboard(&t);
                     }
                 }
             }

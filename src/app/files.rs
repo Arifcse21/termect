@@ -3,12 +3,16 @@ use std::sync::mpsc::{channel, TryRecvError};
 use std::sync::Arc;
 use std::time::Instant;
 
+use crate::s3::{self, S3Spec, S3TransferRequest};
 use crate::sftp::{
     self, FileEntry, TransferKind, TransferOutcome, TransferProgress, TransferRequest,
 };
 use crate::util;
 
-use super::{App, Confirm, ConfirmAction, Field, FileBrowser, FileBtn, Focus, FormKind, FormState, Job, JobState, Modal};
+use super::{
+    App, BrowserBackend, Confirm, ConfirmAction, Field, FileBrowser, FileBtn, Focus, FormKind,
+    FormState, Job, JobState, Modal,
+};
 
 fn drain_job_progress(job: &mut Job) {
     if let Some(rx) = &job.progress_rx {
@@ -36,6 +40,11 @@ impl App {
         self.files_open = !self.files_open;
         self.cfg.files_panel = self.files_open;
         if self.files_open {
+            if self.files.as_ref().map(|f| f.is_s3()).unwrap_or(false) {
+                self.focus = Focus::Files;
+                self.toast_info("S3 file browser opened");
+                return;
+            }
             let has_ssh = self.active_tab().map(|t| t.ssh.is_some()).unwrap_or(false);
             if has_ssh {
                 self.ensure_files_for_active();
@@ -44,7 +53,9 @@ impl App {
                     self.toast_info("SFTP file browser opened");
                 }
             } else {
-                self.toast_info("The file browser needs an SSH tab — it will appear when you open one");
+                self.toast_info(
+                    "The file browser needs an SSH/SFTP tab or an S3 session — open one to browse files",
+                );
             }
         } else {
             self.files = None;
@@ -56,36 +67,44 @@ impl App {
     }
 
     /// Keep `self.files` in sync with the active tab (create or drop the browser).
+    /// S3 browsers are global (not tied to a terminal tab) and stay open while
+    /// switching between non-SSH tabs.
     pub fn ensure_files_for_active(&mut self) {
         if !self.files_open {
             self.files = None;
             return;
         }
-        let (tab_id, spec, label) = match self.active_tab() {
-            Some(t) => match &t.ssh {
-                Some(spec) => (t.id, spec.clone(), t.title.clone()),
-                None => {
-                    self.files = None;
-                    return;
-                }
-            },
-            None => {
+        let Some(tab) = self.active_tab() else {
+            if !self.files.as_ref().map(|f| f.is_s3()).unwrap_or(false) {
                 self.files = None;
+            }
+            return;
+        };
+        let Some(spec) = tab.ssh.clone() else {
+            if self.files.as_ref().map(|f| f.is_s3()).unwrap_or(false) {
                 return;
             }
+            self.files = None;
+            return;
         };
+        let (tab_id, label) = (tab.id, tab.title.clone());
         let same = self
             .files
             .as_ref()
             .map(|f| {
-                f.tab_id == tab_id
-                    && f.spec.host == spec.host
-                    && f.spec.port == spec.port
-                    && f.spec.user == spec.user
+                if f.tab_id != tab_id {
+                    return false;
+                }
+                match &f.backend {
+                    BrowserBackend::Sftp(cur) => {
+                        cur.host == spec.host && cur.port == spec.port && cur.user == spec.user
+                    }
+                    BrowserBackend::S3(_) => false,
+                }
             })
             .unwrap_or(false);
         if !same {
-            self.files = Some(FileBrowser::new(tab_id, spec, label));
+            self.files = Some(FileBrowser::new_sftp(tab_id, spec, label));
         }
         let needs_load = self
             .files
@@ -99,11 +118,15 @@ impl App {
 
     pub fn files_request_list(&mut self, path: Option<String>) {
         let Some(fb) = self.files.as_ref() else { return };
-        let spec = fb.spec.clone();
+        let backend = fb.backend.clone();
         let cfg = self.cfg.clone();
         let target = path.unwrap_or_else(|| {
             if fb.cwd.trim().is_empty() {
-                ".".to_string()
+                if fb.is_s3() {
+                    String::new()
+                } else {
+                    ".".to_string()
+                }
             } else {
                 fb.cwd.clone()
             }
@@ -111,7 +134,12 @@ impl App {
         let (tx, rx) = channel();
         let target_for_thread = target.clone();
         std::thread::spawn(move || {
-            let res = sftp::list_remote(&spec, &cfg, &target_for_thread).map_err(|e| format!("{e:#}"));
+            let res = match &backend {
+                BrowserBackend::Sftp(spec) => sftp::list_remote(spec, &cfg, &target_for_thread)
+                    .map_err(|e| format!("{e:#}")),
+                BrowserBackend::S3(spec) => s3::list_path(spec, &target_for_thread)
+                    .map_err(|e| format!("{e:#}")),
+            };
             let _ = tx.send(res);
         });
         if let Some(fb) = self.files.as_mut() {
@@ -124,7 +152,7 @@ impl App {
 
     pub fn files_refresh(&mut self) {
         if self.files.is_none() {
-            self.toast_err("File browser is not open (F3 on an SSH tab)");
+            self.toast_err("File browser is not open (F3 on an SSH/SFTP tab or open an S3 session)");
             return;
         }
         self.files_request_list(None);
@@ -209,7 +237,10 @@ impl App {
         let cwd = fb.cwd.clone();
         if entry.is_dir || entry.is_link {
             // Symlinks are probed as directories; files fail gracefully and stay put.
-            let target = sftp::join_remote(&cwd, &entry.name);
+            let target = match &fb.backend {
+                BrowserBackend::Sftp(_) => sftp::join_remote(&cwd, &entry.name),
+                BrowserBackend::S3(_) => s3::join_path(&cwd, &entry.name),
+            };
             self.files_request_list(Some(target));
         } else {
             self.files_begin_download();
@@ -221,7 +252,10 @@ impl App {
         if fb.cwd.is_empty() {
             return;
         }
-        let parent = sftp::parent_remote(&fb.cwd);
+        let parent = match &fb.backend {
+            BrowserBackend::Sftp(_) => sftp::parent_remote(&fb.cwd),
+            BrowserBackend::S3(_) => s3::parent_path(&fb.cwd),
+        };
         if parent != fb.cwd {
             self.files_request_list(Some(parent));
         }
@@ -240,9 +274,13 @@ impl App {
 
     pub fn files_begin_mkdir(&mut self) {
         let Some(fb) = self.files.as_ref() else {
-            self.toast_err("File browser is not open (F3 on an SSH tab)");
+            self.toast_err("File browser is not open (F3 on an SSH/SFTP tab or open an S3 session)");
             return;
         };
+        if fb.is_s3() {
+            self.toast_err("S3 folders are implicit prefixes — upload a file/folder to create one");
+            return;
+        }
         let (tab_id, cwd) = (fb.tab_id, fb.cwd.clone());
         let fields = vec![Field::text("Directory name", "", "new folder name")];
         self.modal = Modal::Form(FormState::new(
@@ -258,9 +296,13 @@ impl App {
 
     pub fn files_begin_rename(&mut self) {
         let Some(fb) = self.files.as_ref() else {
-            self.toast_err("File browser is not open (F3 on an SSH tab)");
+            self.toast_err("File browser is not open (F3 on an SSH/SFTP tab or open an S3 session)");
             return;
         };
+        if fb.is_s3() {
+            self.toast_err("Renaming S3 entries is not supported — upload/download under the desired name");
+            return;
+        }
         let Some(entry) = fb.selected_entry().cloned() else {
             self.toast_err("Select a file or folder to rename (row “..” cannot be renamed)");
             return;
@@ -281,34 +323,55 @@ impl App {
 
     pub fn files_begin_upload(&mut self) {
         let Some(fb) = self.files.as_ref() else {
-            self.toast_err("File browser is not open (F3 on an SSH tab)");
+            self.toast_err("File browser is not open (F3 on an SSH/SFTP tab or open an S3 session)");
             return;
         };
-        let (tab_id, cwd) = (fb.tab_id, fb.cwd.clone());
+        let (tab_id, cwd, is_s3) = (fb.tab_id, fb.cwd.clone(), fb.is_s3());
+        if is_s3 && s3::split_bucket(&cwd).is_none() {
+            self.toast_err("Open a bucket before uploading");
+            return;
+        }
         let default_local = util::home().display().to_string();
         let fields = vec![Field::text("Local path", &default_local, "/path/to/file-or-folder")];
+        let (title, place) = if is_s3 {
+            ("Upload to S3", s3::display_uri(&cwd))
+        } else {
+            ("Upload to remote", cwd.clone())
+        };
         self.modal = Modal::Form(FormState::new(
-            "Upload to remote",
+            title,
             FormKind::SftpUpload {
                 tab_id,
                 remote_dir: cwd.clone(),
             },
             fields,
-            &format!("Copies a local file or folder (recursively) into {cwd}. ~ is expanded."),
+            &format!("Copies a local file or folder (recursively) into {place}. ~ is expanded."),
         ));
     }
 
     pub fn files_begin_download(&mut self) {
         let Some(fb) = self.files.as_ref() else {
-            self.toast_err("File browser is not open (F3 on an SSH tab)");
+            self.toast_err("File browser is not open (F3 on an SSH/SFTP tab or open an S3 session)");
             return;
         };
         let Some(entry) = fb.selected_entry().cloned() else {
             self.toast_err("Select a file or folder to download");
             return;
         };
-        let (tab_id, cwd) = (fb.tab_id, fb.cwd.clone());
-        let remote_path = sftp::join_remote(&cwd, &entry.name);
+        let (tab_id, cwd, is_s3) = (fb.tab_id, fb.cwd.clone(), fb.is_s3());
+        if is_s3 && cwd.is_empty() {
+            self.toast_err("Open a bucket and select an object or folder to download");
+            return;
+        }
+        let remote_path = match &fb.backend {
+            BrowserBackend::Sftp(_) => sftp::join_remote(&cwd, &entry.name),
+            BrowserBackend::S3(_) => s3::join_path(&cwd, &entry.name),
+        };
+        let shown = if is_s3 {
+            s3::display_target(&remote_path, entry.is_dir)
+        } else {
+            remote_path.clone()
+        };
         let dest = util::expand_tilde(&self.cfg.download_dir).display().to_string();
         let fields = vec![Field::text("Destination folder", &dest, "/local/directory")];
         self.modal = Modal::Form(FormState::new(
@@ -322,29 +385,44 @@ impl App {
                 size: entry.size,
             },
             fields,
-            &format!("Remote path: {remote_path}\nDownloads into the destination folder (created if missing)."),
+            &format!("Remote path: {shown}\nDownloads into the destination folder (created if missing)."),
         ));
     }
 
     pub fn files_begin_delete(&mut self) {
         let Some(fb) = self.files.as_ref() else {
-            self.toast_err("File browser is not open (F3 on an SSH tab)");
+            self.toast_err("File browser is not open (F3 on an SSH/SFTP tab or open an S3 session)");
             return;
         };
         let Some(entry) = fb.selected_entry().cloned() else {
             self.toast_err("Select a file or folder to delete");
             return;
         };
-        let (tab_id, cwd) = (fb.tab_id, fb.cwd.clone());
+        let (tab_id, cwd, is_s3) = (fb.tab_id, fb.cwd.clone(), fb.is_s3());
+        if is_s3 && s3::split_bucket(&cwd).is_none() {
+            self.toast_err("Open a bucket to delete objects");
+            return;
+        }
+        let scope = if is_s3 {
+            s3::display_uri(&cwd)
+        } else {
+            cwd.clone()
+        };
         let what = if entry.is_dir { "directory" } else { "file" };
-        let extra = if entry.is_dir {
+        let extra = if is_s3 {
+            if entry.is_dir {
+                "\nWarning: this recursively deletes all objects under this S3 prefix."
+            } else {
+                "\nThis permanently deletes the S3 object."
+            }
+        } else if entry.is_dir {
             "\nOnly empty directories can be removed (rmdir)."
         } else {
             ""
         };
         self.modal = Modal::Confirm(Confirm {
-            title: "Delete remote entry".into(),
-            body: format!("Delete {what} ‘{}’ from {cwd}?{extra}", entry.name),
+            title: if is_s3 { "Delete S3 entry".into() } else { "Delete remote entry".into() },
+            body: format!("Delete {what} ‘{}’ from {scope}?{extra}", entry.name),
             action: ConfirmAction::DeleteFile {
                 tab_id,
                 dir: cwd,
@@ -356,11 +434,21 @@ impl App {
 
     // ---- synchronous remote operations (fast, run on the UI thread) --------
 
+    fn browser_for_tab(&self, tab_id: usize) -> Option<BrowserBackend> {
+        self.files
+            .as_ref()
+            .filter(|f| f.tab_id == tab_id)
+            .map(|f| f.backend.clone())
+    }
+
     fn spec_for_tab(&self, tab_id: usize) -> Result<crate::ssh::SshSpec, String> {
         self.files
             .as_ref()
             .filter(|f| f.tab_id == tab_id)
-            .map(|f| f.spec.clone())
+            .and_then(|f| match &f.backend {
+                BrowserBackend::Sftp(spec) => Some(spec.clone()),
+                BrowserBackend::S3(_) => None,
+            })
             .or_else(|| {
                 self.tabs
                     .iter()
@@ -369,6 +457,7 @@ impl App {
             })
             .ok_or_else(|| "No SSH connection is associated with this file browser".to_string())
     }
+
 
     fn refresh_files_if_tab(&mut self, tab_id: usize) {
         if self.files.as_ref().map(|f| f.tab_id) == Some(tab_id) {
@@ -397,6 +486,17 @@ impl App {
     }
 
     pub fn files_delete_remote(&mut self, tab_id: usize, remote_dir: &str, name: &str, is_dir: bool) {
+        if let Some(BrowserBackend::S3(spec)) = self.browser_for_tab(tab_id) {
+            let path = s3::join_path(remote_dir, name);
+            match s3::delete_entry(&spec, &path, is_dir) {
+                Ok(_) => {
+                    self.toast_info(format!("Deleted ‘{name}’"));
+                    self.refresh_files_if_tab(tab_id);
+                }
+                Err(e) => self.toast_err(format!("Delete failed: {e:#}")),
+            }
+            return;
+        }
         let Ok(spec) = self.spec_for_tab(tab_id) else {
             self.toast_err("No SSH connection for this file browser");
             return;
@@ -415,7 +515,6 @@ impl App {
     // ---- transfers (background jobs) --------------------------------------
 
     pub fn files_start_upload(&mut self, tab_id: usize, remote_dir: &str, local: &str) -> Result<(), String> {
-        let spec = self.spec_for_tab(tab_id)?;
         let path = util::expand_tilde(local);
         if !path.exists() {
             return Err(format!("Local path does not exist: {}", path.display()));
@@ -425,6 +524,26 @@ impl App {
             .map(|s| s.to_string_lossy().to_string())
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "item".into());
+        if let Some(BrowserBackend::S3(spec)) = self.browser_for_tab(tab_id) {
+            if s3::split_bucket(remote_dir).is_none() {
+                return Err("Open a bucket before uploading".into());
+            }
+            let request = S3TransferRequest::Upload {
+                local_path: path.display().to_string(),
+                remote_dir: remote_dir.to_string(),
+            };
+            let dest = s3::display_uri(remote_dir);
+            self.spawn_s3_transfer_job(
+                format!("Upload {basename} → {dest}"),
+                TransferKind::Upload,
+                tab_id,
+                spec,
+                request,
+            );
+            self.toast_info(format!("Uploading {basename}…"));
+            return Ok(());
+        }
+        let spec = self.spec_for_tab(tab_id)?;
         let request = TransferRequest::Upload {
             local_path: path.display().to_string(),
             remote_dir: remote_dir.to_string(),
@@ -450,13 +569,36 @@ impl App {
         size: u64,
         dest: &str,
     ) -> Result<(), String> {
-        let spec = self.spec_for_tab(tab_id)?;
         let dest_path = util::expand_tilde(dest);
         if dest_path.exists() && !dest_path.is_dir() {
             return Err(format!("Destination is not a directory: {}", dest_path.display()));
         }
         std::fs::create_dir_all(&dest_path)
             .map_err(|e| format!("Cannot create {}: {e}", dest_path.display()))?;
+        if let Some(BrowserBackend::S3(spec)) = self.browser_for_tab(tab_id) {
+            if is_dir {
+                let root = dest_path.join(name);
+                std::fs::create_dir_all(&root)
+                    .map_err(|e| format!("Cannot create {}: {e}", root.display()))?;
+            }
+            let request = S3TransferRequest::Download {
+                remote_path: remote_path.to_string(),
+                root_name: name.to_string(),
+                size,
+                is_dir,
+                dest_dir: dest_path.display().to_string(),
+            };
+            self.spawn_s3_transfer_job(
+                format!("Download {name} → {}", dest_path.display()),
+                TransferKind::Download,
+                tab_id,
+                spec,
+                request,
+            );
+            self.toast_info(format!("Downloading {name}…"));
+            return Ok(());
+        }
+        let spec = self.spec_for_tab(tab_id)?;
         let request = TransferRequest::Download {
             remote_path: remote_path.to_string(),
             root_name: name.to_string(),
@@ -491,6 +633,47 @@ impl App {
         let cancel_worker = cancel.clone();
         std::thread::spawn(move || {
             let res = sftp::transfer_worker(&spec, &cfg, request, &cancel_worker, &mut |p| {
+                let _ = tx_prog.send(p);
+            });
+            let _ = tx_done.send(res);
+        });
+        let id = self.next_job_id;
+        self.next_job_id += 1;
+        self.jobs.push(Job {
+            id,
+            label,
+            kind,
+            state: JobState::Running,
+            cancelling: false,
+            rx: Some(rx_done),
+            progress: TransferProgress {
+                current_file: "Preparing transfer…".into(),
+                ..Default::default()
+            },
+            progress_rx: Some(rx_prog),
+            cancel,
+            started: Instant::now(),
+            finished: None,
+            tab_id,
+        });
+        self.transfer_sel = self.jobs.len() - 1;
+        self.modal = Modal::Transfers;
+    }
+
+    fn spawn_s3_transfer_job(
+        &mut self,
+        label: String,
+        kind: TransferKind,
+        tab_id: usize,
+        spec: S3Spec,
+        request: S3TransferRequest,
+    ) {
+        let (tx_prog, rx_prog) = channel();
+        let (tx_done, rx_done) = channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_worker = cancel.clone();
+        std::thread::spawn(move || {
+            let res = s3::transfer_worker(&spec, request, &cancel_worker, &mut |p| {
                 let _ = tx_prog.send(p);
             });
             let _ = tx_done.send(res);

@@ -65,7 +65,7 @@ fn render_help(app: &App, f: &mut Frame, area: Rect, theme: &Theme, hits: &mut V
         (Action::NextTab, "next tab"),
         (Action::PrevTab, "previous tab"),
         (Action::ToggleSidebar, "toggle sessions sidebar"),
-        (Action::ToggleFiles, "toggle SFTP browser"),
+        (Action::ToggleFiles, "toggle SFTP/S3 browser"),
         (Action::FocusNext, "focus next pane"),
         (Action::Tunnels, "port-forwarding tunnels"),
         (Action::ImportSshConfig, "import ~/.ssh/config"),
@@ -73,9 +73,9 @@ fn render_help(app: &App, f: &mut Frame, area: Rect, theme: &Theme, hits: &mut V
         (Action::ToggleLog, "session logging"),
         (Action::ToggleTheme, "cycle color theme"),
         (Action::ClearScrollback, "clear scrollback"),
-        (Action::Copy, "copy selection (OSC 52)"),
-        (Action::Upload, "upload via SFTP"),
-        (Action::Download, "download via SFTP"),
+        (Action::Copy, "copy selection"),
+        (Action::Upload, "upload (SFTP/S3)"),
+        (Action::Download, "download (SFTP/S3)"),
         (Action::Quit, "quit Termect"),
     ];
     let items: Vec<(String, String)> = curated
@@ -154,7 +154,7 @@ fn render_help(app: &App, f: &mut Frame, area: Rect, theme: &Theme, hits: &mut V
     lines.push(vec![]);
     lines.push(vec![("Mouse".to_string(), s_section)]);
     for l in wrap_text(
-        "Click tabs, sidebar sessions, files and menu items. Double-click a session or file to open it; middle-click a tab to close it. Drag over terminal text to select (release copies via OSC 52). Wheel scrolls scrollback and lists. Hold Shift over a mouse-aware terminal app to send events to the app and select text instead.",
+        "Click tabs, sidebar sessions, files and menu items. Double-click a session or file to open it (RDP/VNC sessions launch on single click); middle-click a tab to close it. Drag over terminal text to select (release copies to clipboard). Wheel scrolls scrollback and lists. Hold Shift over a mouse-aware terminal app to send events to the app and select text instead.",
         pad_inner.max(10),
     ) {
         lines.push(vec![(l, s_fg)]);
@@ -163,7 +163,7 @@ fn render_help(app: &App, f: &mut Frame, area: Rect, theme: &Theme, hits: &mut V
     lines.push(vec![]);
     lines.push(vec![("Clipboard & forms".to_string(), s_section)]);
     for l in wrap_text(
-        "Copy: select and release (OSC 52) or Ctrl+Shift+C. Paste: use your terminal's paste shortcut (Ctrl+Shift+V / Cmd+V) — bracketed paste is supported. In forms: Tab/↑↓ move, ←→ edit or change choices, Enter submit, Esc cancel, Ctrl+U clear a field.",
+        "Copy: select and release or Ctrl+Shift+C (system clipboard via wl-clipboard/xclip/xsel, OSC 52 fallback). Paste: Ctrl+Shift+V (or terminal bracketed paste) — works in terminals, forms and palette. In forms: Tab/↑↓ move, ←→ edit or change choices, Enter submit, Esc cancel, Ctrl+U clear a field.",
         pad_inner.max(10),
     ) {
         lines.push(vec![(l, s_fg)]);

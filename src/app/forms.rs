@@ -22,6 +22,409 @@ fn move_focus(form: &mut FormState, delta: i32) {
     form.focus = ((form.focus as i32 + delta).rem_euclid(n)) as usize;
 }
 
+const SESSION_HELP: &str = "Tab/↑↓ move · ←→ change choices · Enter save · Esc cancel.";
+const SESSION_PASSWORD_HELP: &str =
+    " Entering a password uses password auth and stores it in the encrypted vault.";
+const SESSION_S3_HELP: &str = " For S3: put the secret access key in Password; leave S3 access key blank to use the profile/default AWS credential chain. S3-compatible endpoints accept an optional endpoint URL.";
+
+fn session_help(kind: SessionKind) -> String {
+    match kind {
+        SessionKind::Ssh | SessionKind::Sftp | SessionKind::Rdp => {
+            format!("{SESSION_HELP}{SESSION_PASSWORD_HELP}")
+        }
+        SessionKind::S3 => format!("{SESSION_HELP}{SESSION_PASSWORD_HELP}{SESSION_S3_HELP}"),
+        _ => SESSION_HELP.to_string(),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SessionKey {
+    Name,
+    Group,
+    Kind,
+    Host,
+    Port,
+    User,
+    Auth,
+    KeyPath,
+    Password,
+    ProxyJump,
+    X11,
+    Compression,
+    ExtraArgs,
+    Startup,
+    LocalCwd,
+    SerialBaud,
+    S3Endpoint,
+    S3Region,
+    S3Profile,
+    S3AccessKey,
+    S3Bucket,
+}
+
+const SESSION_KEY_COUNT: usize = 21;
+
+impl SessionKey {
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+/// Values for every session-form field, including fields hidden by the
+/// currently selected Type/Auth, plus the ordered keys currently displayed.
+#[derive(Clone, Debug)]
+pub struct SessionFormCache {
+    values: [String; SESSION_KEY_COUNT],
+    order: Vec<SessionKey>,
+}
+
+impl SessionFormCache {
+    fn empty() -> Self {
+        Self {
+            values: std::array::from_fn(|_| String::new()),
+            order: Vec::new(),
+        }
+    }
+
+    fn from_session(s: &Session, password: &str) -> Self {
+        let mut c = Self::empty();
+        c.set(SessionKey::Name, &s.name);
+        c.set(SessionKey::Group, &s.group);
+        c.set(SessionKey::Kind, s.kind.label());
+        c.set(SessionKey::Host, &s.host);
+        let port = match s.kind {
+            SessionKind::Ssh
+            | SessionKind::Sftp
+            | SessionKind::Telnet
+            | SessionKind::Rdp
+            | SessionKind::Vnc => s.effective_port().to_string(),
+            _ => String::new(),
+        };
+        c.set(SessionKey::Port, &port);
+        c.set(SessionKey::User, &s.user);
+        c.set(SessionKey::Auth, s.auth.label());
+        c.set(SessionKey::KeyPath, &s.key_path);
+        c.set(SessionKey::Password, password);
+        c.set(SessionKey::ProxyJump, &s.proxy_jump);
+        c.set(SessionKey::X11, if s.x11 { "yes" } else { "no" });
+        c.set(
+            SessionKey::Compression,
+            if s.compression { "yes" } else { "no" },
+        );
+        c.set(SessionKey::ExtraArgs, &s.extra_args);
+        c.set(SessionKey::Startup, &s.startup);
+        c.set(SessionKey::LocalCwd, &s.local_cwd);
+        let baud = if s.serial_baud > 0 {
+            s.serial_baud
+        } else {
+            115_200
+        }
+        .to_string();
+        c.set(SessionKey::SerialBaud, &baud);
+        c.set(SessionKey::S3Endpoint, &s.s3_endpoint);
+        c.set(SessionKey::S3Region, &s.s3_region);
+        c.set(SessionKey::S3Profile, &s.s3_profile);
+        c.set(SessionKey::S3AccessKey, &s.s3_access_key);
+        c.set(SessionKey::S3Bucket, &s.s3_bucket);
+        c
+    }
+
+    fn get(&self, key: SessionKey) -> &str {
+        &self.values[key.index()]
+    }
+
+    fn set(&mut self, key: SessionKey, value: &str) {
+        self.values[key.index()] = value.to_string();
+    }
+
+    fn kind(&self) -> SessionKind {
+        SessionKind::from_label(self.get(SessionKey::Kind))
+    }
+
+    fn auth(&self) -> AuthMethod {
+        AuthMethod::from_label(self.get(SessionKey::Auth))
+    }
+
+    fn capture(&mut self, fields: &[Field]) {
+        for (key, field) in self.order.iter().zip(fields) {
+            self.values[key.index()] = field.value_string();
+        }
+    }
+}
+
+fn session_field_defs(cache: &SessionFormCache) -> Vec<(SessionKey, Field)> {
+    let kind = cache.kind();
+    let auth = cache.auth();
+    let kind_labels: Vec<&str> = SessionKind::ALL.iter().map(|k| k.label()).collect();
+    let auth_labels: Vec<&str> = AuthMethod::ALL.iter().map(|a| a.label()).collect();
+    let yesno = ["no", "yes"];
+    let mut defs = vec![
+        (
+            SessionKey::Name,
+            Field::text("Name", cache.get(SessionKey::Name), "unique display name"),
+        ),
+        (
+            SessionKey::Group,
+            Field::text("Group", cache.get(SessionKey::Group), "optional folder"),
+        ),
+        (
+            SessionKey::Kind,
+            Field::choice("Type", &kind_labels, kind.label()),
+        ),
+    ];
+
+    let push_host = |defs: &mut Vec<(SessionKey, Field)>, label: &str, placeholder: &str| {
+        defs.push((
+            SessionKey::Host,
+            Field::text(label, cache.get(SessionKey::Host), placeholder),
+        ));
+    };
+    let push_port = |defs: &mut Vec<(SessionKey, Field)>, placeholder: &str| {
+        defs.push((
+            SessionKey::Port,
+            Field::text("Port", cache.get(SessionKey::Port), placeholder),
+        ));
+    };
+    let push_auth = |defs: &mut Vec<(SessionKey, Field)>| {
+        defs.push((
+            SessionKey::Auth,
+            Field::choice("Auth", &auth_labels, cache.get(SessionKey::Auth)),
+        ));
+    };
+    let push_password = |defs: &mut Vec<(SessionKey, Field)>, placeholder: &str| {
+        defs.push((
+            SessionKey::Password,
+            Field::secret("Password", cache.get(SessionKey::Password), placeholder),
+        ));
+    };
+
+    match kind {
+        SessionKind::Ssh | SessionKind::Sftp => {
+            push_host(&mut defs, "Host", "hostname or IP");
+            push_port(&mut defs, "22 (default)");
+            defs.push((
+                SessionKey::User,
+                Field::text(
+                    "User",
+                    cache.get(SessionKey::User),
+                    "login name (empty = current)",
+                ),
+            ));
+            push_auth(&mut defs);
+            if auth == AuthMethod::Key {
+                defs.push((
+                    SessionKey::KeyPath,
+                    Field::text(
+                        "Key path",
+                        cache.get(SessionKey::KeyPath),
+                        "~/.ssh/id_ed25519",
+                    ),
+                ));
+            }
+            push_password(&mut defs, "stored encrypted in the vault");
+            defs.push((
+                SessionKey::ProxyJump,
+                Field::text(
+                    "ProxyJump",
+                    cache.get(SessionKey::ProxyJump),
+                    "user@bastion[:port] (optional)",
+                ),
+            ));
+            defs.push((
+                SessionKey::X11,
+                Field::choice(
+                    "X11 forward",
+                    &yesno,
+                    if cache.get(SessionKey::X11) == "yes" {
+                        "yes"
+                    } else {
+                        "no"
+                    },
+                ),
+            ));
+            defs.push((
+                SessionKey::Compression,
+                Field::choice(
+                    "Compression",
+                    &yesno,
+                    if cache.get(SessionKey::Compression) == "yes" {
+                        "yes"
+                    } else {
+                        "no"
+                    },
+                ),
+            ));
+            defs.push((
+                SessionKey::ExtraArgs,
+                Field::text(
+                    "Extra SSH args",
+                    cache.get(SessionKey::ExtraArgs),
+                    "-o Foo=bar (optional)",
+                ),
+            ));
+            defs.push((
+                SessionKey::Startup,
+                Field::text(
+                    "Startup command",
+                    cache.get(SessionKey::Startup),
+                    "run instead of an interactive shell",
+                ),
+            ));
+        }
+        SessionKind::Local => {
+            defs.push((
+                SessionKey::LocalCwd,
+                Field::text(
+                    "Local dir",
+                    cache.get(SessionKey::LocalCwd),
+                    "working directory (blank = home)",
+                ),
+            ));
+        }
+        SessionKind::Telnet => {
+            push_host(&mut defs, "Host", "hostname or IP");
+            push_port(&mut defs, "23 (default)");
+        }
+        SessionKind::Serial => {
+            push_host(&mut defs, "Serial device", "/dev/ttyUSB0");
+            defs.push((
+                SessionKey::SerialBaud,
+                Field::text(
+                    "Baud rate",
+                    cache.get(SessionKey::SerialBaud),
+                    "115200 (default)",
+                ),
+            ));
+        }
+        SessionKind::Rdp => {
+            push_host(&mut defs, "Host", "hostname or IP");
+            push_port(&mut defs, "3389 (default)");
+            defs.push((
+                SessionKey::User,
+                Field::text(
+                    "User",
+                    cache.get(SessionKey::User),
+                    "login name (empty = prompt)",
+                ),
+            ));
+            push_auth(&mut defs);
+            push_password(&mut defs, "stored encrypted in the vault");
+        }
+        SessionKind::Vnc => {
+            push_host(&mut defs, "Host", "hostname or IP");
+            push_port(&mut defs, "5900 (default, display 0)");
+        }
+        SessionKind::S3 => {
+            defs.push((
+                SessionKey::S3Endpoint,
+                Field::text(
+                    "S3 endpoint",
+                    cache.get(SessionKey::S3Endpoint),
+                    "S3-compatible URL, blank = AWS (e.g. http://localhost:9000)",
+                ),
+            ));
+            defs.push((
+                SessionKey::S3Region,
+                Field::text(
+                    "S3 region",
+                    cache.get(SessionKey::S3Region),
+                    "e.g. us-east-1 (blank = AWS default)",
+                ),
+            ));
+            defs.push((
+                SessionKey::S3Profile,
+                Field::text(
+                    "S3 profile",
+                    cache.get(SessionKey::S3Profile),
+                    "~/.aws profile name (optional)",
+                ),
+            ));
+            defs.push((
+                SessionKey::S3AccessKey,
+                Field::text(
+                    "S3 access key",
+                    cache.get(SessionKey::S3AccessKey),
+                    "access key ID (leave blank for profile/default chain)",
+                ),
+            ));
+            push_auth(&mut defs);
+            push_password(&mut defs, "S3 secret access key (stored in the vault)");
+            defs.push((
+                SessionKey::S3Bucket,
+                Field::text(
+                    "S3 start path",
+                    cache.get(SessionKey::S3Bucket),
+                    "bucket or bucket/prefix (optional)",
+                ),
+            ));
+        }
+    }
+    defs
+}
+
+fn session_form_state(
+    title: &str,
+    id: Option<String>,
+    session: &Session,
+    password: &str,
+) -> FormState {
+    let mut cache = SessionFormCache::from_session(session, password);
+    let defs = session_field_defs(&cache);
+    cache.order = defs.iter().map(|(key, _)| *key).collect();
+    let fields = defs.into_iter().map(|(_, field)| field).collect();
+    let help = session_help(session.kind);
+    FormState::new(title, FormKind::Session { id, cache }, fields, &help)
+}
+
+fn adjust_default_port(cache: &mut SessionFormCache, old_kind: SessionKind, new_kind: SessionKind) {
+    let old_default = Session::default_port(old_kind);
+    let new_default = Session::default_port(new_kind);
+    let current = cache.get(SessionKey::Port).trim().to_string();
+    let was_default =
+        old_default == 0 || current.is_empty() || current == old_default.to_string();
+    if new_default == 0 {
+        if was_default {
+            cache.set(SessionKey::Port, "");
+        }
+    } else if was_default {
+        cache.set(SessionKey::Port, &new_default.to_string());
+    }
+}
+
+/// Keep session fields in sync with the selected Type (and SSH auth) while
+/// preserving hidden values in the cache for the lifetime of the form.
+fn sync_session_fields(form: &mut FormState) {
+    let FormKind::Session { cache, .. } = &mut form.kind else {
+        return;
+    };
+    let old_kind = cache.kind();
+    cache.capture(&form.fields);
+    let new_kind = cache.kind();
+    if old_kind != new_kind {
+        adjust_default_port(cache, old_kind, new_kind);
+    }
+    let defs = session_field_defs(cache);
+    let new_order: Vec<SessionKey> = defs.iter().map(|(key, _)| *key).collect();
+    form.help = session_help(new_kind);
+    if new_order != cache.order {
+        let focused = cache.order.get(form.focus).copied();
+        form.fields = defs.into_iter().map(|(_, field)| field).collect();
+        cache.order = new_order;
+        form.focus = focused
+            .and_then(|key| cache.order.iter().position(|k| *k == key))
+            .unwrap_or_else(|| {
+                cache
+                    .order
+                    .iter()
+                    .position(|k| *k == SessionKey::Kind)
+                    .unwrap_or(0)
+            });
+        if form.scroll >= form.fields.len() {
+            form.scroll = form.fields.len().saturating_sub(1);
+        }
+    }
+}
+
 impl App {
     // ---- openers -----------------------------------------------------------
 
@@ -33,55 +436,30 @@ impl App {
             keepalive: 30,
             ..Default::default()
         });
-        let pw = if s.auth == AuthMethod::Password {
+        let pw = if s.auth == AuthMethod::Password
+            && matches!(
+                s.kind,
+                SessionKind::Ssh | SessionKind::Sftp | SessionKind::Rdp | SessionKind::S3
+            )
+        {
             self.vault.get(&s.vault_password_key()).unwrap_or_default()
         } else {
             String::new()
         };
-        let kind_labels: Vec<&str> = SessionKind::ALL.iter().map(|k| k.label()).collect();
-        let auth_labels: Vec<&str> = AuthMethod::ALL.iter().map(|a| a.label()).collect();
-        let port_val = if s.kind == SessionKind::Local || s.kind == SessionKind::Serial {
-            if s.kind == SessionKind::Serial && s.serial_baud > 0 {
-                s.serial_baud.to_string()
-            } else {
-                String::new()
-            }
-        } else if s.effective_port() > 0 {
-            s.effective_port().to_string()
+        let title = if existing.is_some() {
+            "Edit session"
         } else {
-            String::new()
+            "New session"
         };
-        let yesno = ["no", "yes"];
-        let fields = vec![
-            Field::text("Name", &s.name, "unique display name"),
-            Field::text("Group", &s.group, "optional folder"),
-            Field::choice("Type", &kind_labels, s.kind.label()),
-            Field::text("Host", &s.host, "hostname, IP or serial device"),
-            Field::text(
-                "Port / baud",
-                &port_val,
-                "22 for SSH · 115200 for serial",
-            ),
-            Field::text("User", &s.user, "login name (empty = current)"),
-            Field::choice("Auth", &auth_labels, s.auth.label()),
-            Field::text("Key path", &s.key_path, "~/.ssh/id_ed25519 (for auth=key)"),
-            Field::secret("Password", &pw, "stored encrypted in the vault"),
-            Field::text("ProxyJump", &s.proxy_jump, "user@bastion[:port] (optional)"),
-            Field::choice("X11 forward", &yesno, if s.x11 { "yes" } else { "no" }),
-            Field::choice("Compression", &yesno, if s.compression { "yes" } else { "no" }),
-            Field::text("Extra SSH args", &s.extra_args, "-o Foo=bar (optional)"),
-            Field::text("Startup command", &s.startup, "run instead of an interactive shell"),
-            Field::text("Local dir", &s.local_cwd, "working dir for local sessions"),
-        ];
-        let kind = FormKind::Session {
-            id: existing.map(|e| e.id.clone()),
-        };
-        self.modal = Modal::Form(FormState::new(
-            if existing.is_some() { "Edit session" } else { "New session" },
-            kind,
-            fields,
-            "Tab/↑↓ move · ←→ change choices · Enter save · Esc cancel. Password goes to the encrypted vault.",
-        ));
+        let state = session_form_state(title, existing.map(|e| e.id.clone()), &s, &pw);
+        self.modal = Modal::Form(state);
+    }
+
+    /// Keep fields and help in sync when the session Type or SSH auth changes.
+    pub(super) fn sync_session_form_fields(&mut self) {
+        if let Modal::Form(form) = &mut self.modal {
+            sync_session_fields(form);
+        }
     }
 
     pub fn open_quick_connect_form(&mut self) {
@@ -185,6 +563,7 @@ impl App {
                 _ => {}
             }
         }
+        self.sync_session_form_fields();
         if submit {
             self.submit_form();
         } else if cancel {
@@ -219,10 +598,12 @@ impl App {
         let values: Vec<String> = form.fields.iter().map(|f| f.value_string()).collect();
         let val = |i: usize| values.get(i).cloned().unwrap_or_default();
         match &form.kind {
-            FormKind::Session { id } => {
+            FormKind::Session { id, cache } => {
+                let mut cache = cache.clone();
+                cache.capture(&form.fields);
                 let existing = id.as_ref().and_then(|i| self.sessions.get(i)).cloned();
-                let session = build_session_from_form(&values, existing.as_ref(), &self.sessions)?;
-                let password = val(8);
+                let session = build_session_from_form(&cache, existing.as_ref(), &self.sessions)?;
+                let password = cache.get(SessionKey::Password).to_string();
                 let needs_vault = session.auth == AuthMethod::Password && !password.is_empty();
                 if needs_vault {
                     if matches!(self.vault, VaultState::Unlocked(_)) {
@@ -298,6 +679,26 @@ impl App {
                 self.modal = Modal::None;
                 let password = if pw.is_empty() { None } else { Some(pw) };
                 self.open_session_inner(&session, password);
+                Ok(())
+            }
+            FormKind::RdpPassword { session } => {
+                let pw = val(0);
+                if pw.is_empty() {
+                    return Err("RDP password is required".into());
+                }
+                let session = (**session).clone();
+                self.modal = Modal::None;
+                self.launch_external(&session, Some(&pw));
+                Ok(())
+            }
+            FormKind::S3Secret { session } => {
+                let secret = val(0);
+                if secret.trim().is_empty() {
+                    return Err("S3 secret access key is required".into());
+                }
+                let session = (**session).clone();
+                self.modal = Modal::None;
+                self.open_s3_browser(&session, Some(secret));
                 Ok(())
             }
             FormKind::Tunnel { id } => self.submit_tunnel_form(form, &values, id.as_deref()),
@@ -558,26 +959,36 @@ pub mod forms_helpers {
     use super::*;
     use crate::session::SessionStore;
 
+    fn parse_port(raw: &str, kind: SessionKind) -> Result<u16, String> {
+        let raw = raw.trim();
+        if raw.is_empty() {
+            Ok(Session::default_port(kind))
+        } else {
+            raw.parse::<u16>()
+                .map_err(|_| "Port must be a number between 1 and 65535".into())
+        }
+    }
+
     pub fn build_session_from_form(
-        values: &[String],
+        cache: &SessionFormCache,
         existing: Option<&Session>,
         store: &SessionStore,
     ) -> Result<Session, String> {
-        let val = |i: usize| values.get(i).cloned().unwrap_or_default();
-        let name = val(0).trim().to_string();
-        let group = val(1).trim().to_string();
-        let kind = SessionKind::from_label(&val(2));
-        let host = val(3).trim().to_string();
-        let port_raw = val(4).trim().to_string();
-        let user = val(5).trim().to_string();
-        let auth = AuthMethod::from_label(&val(6));
-        let key_path = val(7).trim().to_string();
-        let proxy_jump = val(9).trim().to_string();
-        let x11 = val(10) == "yes";
-        let compression = val(11) == "yes";
-        let extra_args = val(12).trim().to_string();
-        let startup = val(13).trim().to_string();
-        let local_cwd = val(14).trim().to_string();
+        let kind = cache.kind();
+        let name = cache.get(SessionKey::Name).trim().to_string();
+        let group = cache.get(SessionKey::Group).trim().to_string();
+        let password = cache.get(SessionKey::Password);
+        let mut auth = AuthMethod::from_label(cache.get(SessionKey::Auth));
+        // Entering a password implies password authentication; otherwise the
+        // field would silently be ignored when Auth is left on agent/key.
+        if matches!(
+            kind,
+            SessionKind::Ssh | SessionKind::Sftp | SessionKind::Rdp | SessionKind::S3
+        ) && !password.is_empty()
+            && auth != AuthMethod::Password
+        {
+            auth = AuthMethod::Password;
+        }
 
         let mut s = existing.cloned().unwrap_or_default();
         if existing.is_none() {
@@ -586,47 +997,88 @@ pub mod forms_helpers {
         s.name = name;
         s.group = group;
         s.kind = kind;
-        s.host = host;
-        s.user = user;
-        s.auth = auth;
-        s.key_path = key_path;
-        s.proxy_jump = proxy_jump;
-        s.x11 = x11;
-        s.compression = compression;
-        s.extra_args = extra_args.clone();
-        s.startup = startup;
-        s.local_cwd = local_cwd;
+        // Only persist fields that exist for the selected Type. Hidden cache
+        // values remain available while switching Type, but are cleared on save.
+        s.host.clear();
+        s.port = 0;
+        s.user.clear();
+        s.auth = AuthMethod::Agent;
+        s.key_path.clear();
+        s.proxy_jump.clear();
+        s.x11 = false;
+        s.compression = true;
+        s.extra_args.clear();
+        s.startup.clear();
+        s.local_cwd.clear();
+        s.serial_baud = 115_200;
+        s.s3_endpoint.clear();
+        s.s3_region.clear();
+        s.s3_profile.clear();
+        s.s3_access_key.clear();
+        s.s3_bucket.clear();
 
-        if !extra_args.is_empty() && shell_words::split(&extra_args).is_err() {
-            return Err("Extra SSH args have unbalanced quotes".into());
-        }
-        if s.keepalive == 0 {
-            s.keepalive = 30;
-        }
-        s.port = match kind {
-            SessionKind::Local => 0,
+        match kind {
+            SessionKind::Ssh | SessionKind::Sftp => {
+                s.host = cache.get(SessionKey::Host).trim().to_string();
+                s.port = parse_port(cache.get(SessionKey::Port), kind)?;
+                s.user = cache.get(SessionKey::User).trim().to_string();
+                s.auth = auth;
+                s.key_path = cache.get(SessionKey::KeyPath).trim().to_string();
+                s.proxy_jump = cache.get(SessionKey::ProxyJump).trim().to_string();
+                s.x11 = cache.get(SessionKey::X11) == "yes";
+                s.compression = cache.get(SessionKey::Compression) == "yes";
+                s.extra_args = cache.get(SessionKey::ExtraArgs).trim().to_string();
+                s.startup = cache.get(SessionKey::Startup).trim().to_string();
+                if !s.extra_args.is_empty() && shell_words::split(&s.extra_args).is_err() {
+                    return Err("Extra SSH args have unbalanced quotes".into());
+                }
+            }
+            SessionKind::Local => {
+                s.local_cwd = cache.get(SessionKey::LocalCwd).trim().to_string();
+            }
+            SessionKind::Telnet => {
+                s.host = cache.get(SessionKey::Host).trim().to_string();
+                s.port = parse_port(cache.get(SessionKey::Port), kind)?;
+            }
             SessionKind::Serial => {
-                s.serial_baud = if port_raw.is_empty() {
+                s.host = cache.get(SessionKey::Host).trim().to_string();
+                let raw = cache.get(SessionKey::SerialBaud).trim();
+                s.serial_baud = if raw.is_empty() {
                     115_200
                 } else {
-                    port_raw
-                        .parse::<u32>()
+                    raw.parse::<u32>()
                         .ok()
                         .filter(|b| *b > 0)
                         .ok_or("Baud rate must be a positive number (e.g. 115200)")?
                 };
-                0
             }
-            _ => {
-                if port_raw.is_empty() {
-                    Session::default_port(kind)
-                } else {
-                    port_raw
-                        .parse::<u16>()
-                        .map_err(|_| "Port must be a number between 1 and 65535")?
-                }
+            SessionKind::Rdp => {
+                s.host = cache.get(SessionKey::Host).trim().to_string();
+                s.port = parse_port(cache.get(SessionKey::Port), kind)?;
+                s.user = cache.get(SessionKey::User).trim().to_string();
+                s.auth = auth;
             }
-        };
+            SessionKind::Vnc => {
+                s.host = cache.get(SessionKey::Host).trim().to_string();
+                s.port = parse_port(cache.get(SessionKey::Port), kind)?;
+            }
+            SessionKind::S3 => {
+                s.auth = auth;
+                s.s3_endpoint = cache
+                    .get(SessionKey::S3Endpoint)
+                    .trim()
+                    .trim_end_matches('/')
+                    .to_string();
+                s.s3_region = cache.get(SessionKey::S3Region).trim().to_string();
+                s.s3_profile = cache.get(SessionKey::S3Profile).trim().to_string();
+                s.s3_access_key = cache.get(SessionKey::S3AccessKey).trim().to_string();
+                s.s3_bucket = cache.get(SessionKey::S3Bucket).trim().to_string();
+            }
+        }
+
+        if s.keepalive == 0 {
+            s.keepalive = 30;
+        }
         if s.password_key.trim().is_empty() && !s.name.is_empty() {
             s.password_key = s.name.clone();
         }
@@ -638,5 +1090,384 @@ pub mod forms_helpers {
             return Err(format!("A session named ‘{}’ already exists", s.name));
         }
         Ok(s)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::SessionStore;
+
+    fn empty_store() -> SessionStore {
+        SessionStore {
+            sessions: Vec::new(),
+            path: std::path::PathBuf::new(),
+        }
+    }
+
+    fn base_session(kind: SessionKind) -> Session {
+        let mut s = Session {
+            name: "Lab".into(),
+            kind,
+            port: Session::default_port(kind),
+            ..Default::default()
+        };
+        if kind.needs_host() {
+            s.host = "example.com".into();
+        }
+        s
+    }
+
+    fn form_for(session: &Session, password: &str) -> FormState {
+        session_form_state("Session", None, session, password)
+    }
+
+    fn field_keys(form: &FormState) -> Vec<SessionKey> {
+        match &form.kind {
+            FormKind::Session { cache, .. } => cache.order.clone(),
+            _ => panic!("not a session form"),
+        }
+    }
+
+    fn field_value(form: &FormState, key: SessionKey) -> String {
+        let pos = field_keys(form)
+            .iter()
+            .position(|k| *k == key)
+            .unwrap_or_else(|| panic!("field {key:?} is not visible"));
+        form.fields[pos].value_string()
+    }
+
+    fn set_field(form: &mut FormState, key: SessionKey, value: &str) {
+        let pos = field_keys(form)
+            .iter()
+            .position(|k| *k == key)
+            .unwrap_or_else(|| panic!("field {key:?} is not visible"));
+        let field = &mut form.fields[pos];
+        field.value = value.chars().collect();
+        field.cursor = field.value.len();
+    }
+
+    fn build(form: &FormState, existing: Option<&Session>, store: &SessionStore) -> Result<Session, String> {
+        let FormKind::Session { cache, .. } = &form.kind else {
+            panic!("not a session form");
+        };
+        let mut cache = cache.clone();
+        cache.capture(&form.fields);
+        build_session_from_form(&cache, existing, store)
+    }
+
+    #[test]
+    fn password_field_implies_password_auth() {
+        let store = empty_store();
+        let form = form_for(&base_session(SessionKind::Ssh), "secret");
+        let with_password = build(&form, None, &store).unwrap();
+        assert_eq!(with_password.auth, AuthMethod::Password);
+        assert!(with_password.x11);
+
+        // A password also satisfies auth=key without requiring a key path.
+        let mut form = form_for(&base_session(SessionKind::Ssh), "secret");
+        set_field(&mut form, SessionKey::Auth, "key");
+        sync_session_fields(&mut form);
+        assert!(field_keys(&form).contains(&SessionKey::KeyPath));
+        let replaces_key = build(&form, None, &store).unwrap();
+        assert_eq!(replaces_key.auth, AuthMethod::Password);
+
+        let form = form_for(&base_session(SessionKind::Ssh), "");
+        let without_password = build(&form, None, &store).unwrap();
+        assert_eq!(without_password.auth, AuthMethod::Agent);
+    }
+
+    fn s3_form(password: &str) -> FormState {
+        let mut s = base_session(SessionKind::S3);
+        s.name = "S3 archive".into();
+        s.s3_endpoint = " https://minio.example:9000/ ".into();
+        s.s3_region = " us-east-1 ".into();
+        s.s3_profile = " work ".into();
+        s.s3_access_key = " AKIA123 ".into();
+        s.s3_bucket = " bucket/prefix/ ".into();
+        form_for(&s, password)
+    }
+
+    #[test]
+    fn s3_session_fields_are_parsed() {
+        let store = empty_store();
+        let s = build(&s3_form(""), None, &store).unwrap();
+        assert_eq!(s.kind, SessionKind::S3);
+        assert_eq!(s.port, 0);
+        assert_eq!(s.host, "");
+        assert_eq!(s.s3_endpoint, "https://minio.example:9000");
+        assert_eq!(s.s3_region, "us-east-1");
+        assert_eq!(s.s3_profile, "work");
+        assert_eq!(s.s3_access_key, "AKIA123");
+        assert_eq!(s.s3_bucket, "bucket/prefix/");
+        assert_eq!(s.summary(), "s3://bucket/prefix · us-east-1");
+
+        // Entering a secret implies password auth; S3 requires an access key ID.
+        let s = build(&s3_form("SECRET"), None, &store).unwrap();
+        assert_eq!(s.auth, AuthMethod::Password);
+
+        let mut missing_key = s3_form("SECRET");
+        set_field(&mut missing_key, SessionKey::S3AccessKey, "");
+        let err = build(&missing_key, None, &store).unwrap_err();
+        assert!(err.contains("access key ID"), "{err}");
+
+        // Leaving the access key empty is valid and uses the profile/default chain.
+        let mut profile_only = s3_form("");
+        set_field(&mut profile_only, SessionKey::S3Endpoint, "");
+        set_field(&mut profile_only, SessionKey::S3AccessKey, "");
+        set_field(&mut profile_only, SessionKey::S3Bucket, "");
+        let s = build(&profile_only, None, &store).unwrap();
+        assert_eq!(s.s3_access_key, "");
+        assert_eq!(s.s3_profile, "work");
+        assert_eq!(s.summary(), "profile work · us-east-1");
+    }
+
+    #[test]
+    fn session_fields_are_dynamic_per_type() {
+        let ssh_keys = vec![
+            SessionKey::Name,
+            SessionKey::Group,
+            SessionKey::Kind,
+            SessionKey::Host,
+            SessionKey::Port,
+            SessionKey::User,
+            SessionKey::Auth,
+            SessionKey::Password,
+            SessionKey::ProxyJump,
+            SessionKey::X11,
+            SessionKey::Compression,
+            SessionKey::ExtraArgs,
+            SessionKey::Startup,
+        ];
+        let ssh = form_for(&base_session(SessionKind::Ssh), "");
+        assert_eq!(field_keys(&ssh), ssh_keys);
+        assert_eq!(field_value(&ssh, SessionKey::X11), "yes");
+        let sftp = form_for(&base_session(SessionKind::Sftp), "");
+        assert_eq!(field_keys(&sftp), ssh_keys);
+        assert_eq!(field_value(&sftp, SessionKey::X11), "yes");
+        assert_eq!(sftp.help, session_help(SessionKind::Sftp));
+
+        let local = form_for(&base_session(SessionKind::Local), "");
+        assert_eq!(
+            field_keys(&local),
+            vec![
+                SessionKey::Name,
+                SessionKey::Group,
+                SessionKey::Kind,
+                SessionKey::LocalCwd
+            ]
+        );
+
+        let telnet = form_for(&base_session(SessionKind::Telnet), "");
+        assert_eq!(
+            field_keys(&telnet),
+            vec![
+                SessionKey::Name,
+                SessionKey::Group,
+                SessionKey::Kind,
+                SessionKey::Host,
+                SessionKey::Port
+            ]
+        );
+        assert_eq!(field_value(&telnet, SessionKey::Port), "23");
+
+        let serial = form_for(&base_session(SessionKind::Serial), "");
+        assert_eq!(
+            field_keys(&serial),
+            vec![
+                SessionKey::Name,
+                SessionKey::Group,
+                SessionKey::Kind,
+                SessionKey::Host,
+                SessionKey::SerialBaud
+            ]
+        );
+        assert_eq!(serial.fields[3].label, "Serial device");
+        assert_eq!(serial.fields[4].label, "Baud rate");
+
+        let rdp = form_for(&base_session(SessionKind::Rdp), "");
+        assert_eq!(
+            field_keys(&rdp),
+            vec![
+                SessionKey::Name,
+                SessionKey::Group,
+                SessionKey::Kind,
+                SessionKey::Host,
+                SessionKey::Port,
+                SessionKey::User,
+                SessionKey::Auth,
+                SessionKey::Password
+            ]
+        );
+        assert_eq!(field_value(&rdp, SessionKey::Port), "3389");
+
+        let vnc = form_for(&base_session(SessionKind::Vnc), "");
+        assert_eq!(
+            field_keys(&vnc),
+            vec![
+                SessionKey::Name,
+                SessionKey::Group,
+                SessionKey::Kind,
+                SessionKey::Host,
+                SessionKey::Port
+            ]
+        );
+        assert_eq!(field_value(&vnc, SessionKey::Port), "5900");
+
+        let s3 = form_for(&base_session(SessionKind::S3), "");
+        assert_eq!(
+            field_keys(&s3),
+            vec![
+                SessionKey::Name,
+                SessionKey::Group,
+                SessionKey::Kind,
+                SessionKey::S3Endpoint,
+                SessionKey::S3Region,
+                SessionKey::S3Profile,
+                SessionKey::S3AccessKey,
+                SessionKey::Auth,
+                SessionKey::Password,
+                SessionKey::S3Bucket
+            ]
+        );
+
+        for kind in SessionKind::ALL {
+            let form = form_for(&base_session(kind), "");
+            assert_eq!(
+                form.help.contains("For S3:"),
+                kind == SessionKind::S3,
+                "S3 help for {kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn switching_type_updates_fields_and_preserves_values() {
+        let mut form = form_for(&base_session(SessionKind::Ssh), "secret");
+        assert_eq!(field_value(&form, SessionKey::Host), "example.com");
+        assert_eq!(field_value(&form, SessionKey::Port), "22");
+
+        set_field(&mut form, SessionKey::Kind, "S3");
+        sync_session_fields(&mut form);
+        assert!(!field_keys(&form).contains(&SessionKey::Host));
+        assert!(field_keys(&form).contains(&SessionKey::S3Endpoint));
+        assert!(form.help.contains("For S3:"));
+        set_field(&mut form, SessionKey::S3Endpoint, "http://minio:9000");
+        sync_session_fields(&mut form);
+
+        set_field(&mut form, SessionKey::Kind, "SSH");
+        sync_session_fields(&mut form);
+        assert_eq!(field_value(&form, SessionKey::Host), "example.com");
+        assert_eq!(field_value(&form, SessionKey::Password), "secret");
+        assert_eq!(field_value(&form, SessionKey::Port), "22");
+        assert!(!form.help.contains("For S3:"));
+
+        set_field(&mut form, SessionKey::Kind, "S3");
+        sync_session_fields(&mut form);
+        assert_eq!(
+            field_value(&form, SessionKey::S3Endpoint),
+            "http://minio:9000"
+        );
+
+        // Default ports follow the selected Type; custom ports are preserved.
+        let mut form = form_for(&base_session(SessionKind::Ssh), "");
+        set_field(&mut form, SessionKey::Kind, "RDP");
+        sync_session_fields(&mut form);
+        assert_eq!(field_value(&form, SessionKey::Port), "3389");
+        set_field(&mut form, SessionKey::Port, "4000");
+        sync_session_fields(&mut form);
+        set_field(&mut form, SessionKey::Kind, "VNC");
+        sync_session_fields(&mut form);
+        assert_eq!(field_value(&form, SessionKey::Port), "4000");
+
+        // Key path is auth-dependent for SSH/SFTP.
+        let mut form = form_for(&base_session(SessionKind::Ssh), "");
+        assert!(!field_keys(&form).contains(&SessionKey::KeyPath));
+        set_field(&mut form, SessionKey::Auth, "key");
+        sync_session_fields(&mut form);
+        let keys = field_keys(&form);
+        let auth_pos = keys
+            .iter()
+            .position(|k| *k == SessionKey::Auth)
+            .unwrap();
+        assert_eq!(keys[auth_pos + 1], SessionKey::KeyPath);
+        set_field(&mut form, SessionKey::Auth, "password");
+        sync_session_fields(&mut form);
+        assert!(!field_keys(&form).contains(&SessionKey::KeyPath));
+    }
+
+    #[test]
+    fn dynamic_fields_parse_and_clear_hidden_values() {
+        let store = empty_store();
+
+        let mut local = base_session(SessionKind::Local);
+        local.local_cwd = " /tmp ".into();
+        let parsed = build(&form_for(&local, ""), None, &store).unwrap();
+        assert_eq!(parsed.kind, SessionKind::Local);
+        assert_eq!(parsed.local_cwd, "/tmp");
+        assert_eq!(parsed.host, "");
+        assert_eq!(parsed.port, 0);
+        assert_eq!(parsed.auth, AuthMethod::Agent);
+
+        let mut serial = base_session(SessionKind::Serial);
+        serial.host = " /dev/ttyUSB0 ".into();
+        serial.serial_baud = 9600;
+        let parsed = build(&form_for(&serial, ""), None, &store).unwrap();
+        assert_eq!(parsed.host, "/dev/ttyUSB0");
+        assert_eq!(parsed.serial_baud, 9600);
+        assert_eq!(parsed.port, 0);
+
+        let mut telnet = base_session(SessionKind::Telnet);
+        telnet.host = " router.lab ".into();
+        let parsed = build(&form_for(&telnet, ""), None, &store).unwrap();
+        assert_eq!(parsed.host, "router.lab");
+        assert_eq!(parsed.port, 23);
+        assert_eq!(parsed.user, "");
+
+        let mut rdp = base_session(SessionKind::Rdp);
+        rdp.host = "win.lab".into();
+        rdp.user = " admin ".into();
+        rdp.auth = AuthMethod::Password;
+        let parsed = build(&form_for(&rdp, ""), None, &store).unwrap();
+        assert_eq!(parsed.host, "win.lab");
+        assert_eq!(parsed.port, 3389);
+        assert_eq!(parsed.user, "admin");
+        assert_eq!(parsed.auth, AuthMethod::Password);
+
+        let mut vnc = base_session(SessionKind::Vnc);
+        vnc.host = "vnc.lab".into();
+        vnc.port = 5901;
+        vnc.user = "ignored".into();
+        vnc.key_path = "/ignored/key".into();
+        vnc.s3_endpoint = "http://ignored".into();
+        let parsed = build(&form_for(&vnc, ""), None, &store).unwrap();
+        assert_eq!(parsed.host, "vnc.lab");
+        assert_eq!(parsed.port, 5901);
+        assert_eq!(parsed.user, "");
+        assert_eq!(parsed.key_path, "");
+        assert_eq!(parsed.s3_endpoint, "");
+
+        // Switching an existing SSH session to Local clears SSH/S3-only fields.
+        let existing = base_session(SessionKind::Ssh);
+        let mut form = form_for(&existing, "");
+        set_field(&mut form, SessionKey::Kind, "Local");
+        sync_session_fields(&mut form);
+        set_field(&mut form, SessionKey::LocalCwd, "/var/tmp");
+        sync_session_fields(&mut form);
+        let parsed = build(&form, Some(&existing), &store).unwrap();
+        assert_eq!(parsed.kind, SessionKind::Local);
+        assert_eq!(parsed.local_cwd, "/var/tmp");
+        assert_eq!(parsed.host, "");
+        assert_eq!(parsed.user, "");
+        assert_eq!(parsed.key_path, "");
+        assert_eq!(parsed.s3_endpoint, "");
+    }
+
+    #[test]
+    fn session_kind_all_includes_s3() {
+        assert_eq!(SessionKind::ALL.len(), 8);
+        assert!(SessionKind::ALL.contains(&SessionKind::S3));
+        assert_eq!(SessionKind::from_label("aws"), SessionKind::S3);
+        assert_eq!(SessionKind::from_label("s3"), SessionKind::S3);
     }
 }

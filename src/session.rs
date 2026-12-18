@@ -15,10 +15,11 @@ pub enum SessionKind {
     Rdp,
     Vnc,
     Serial,
+    S3,
 }
 
 impl SessionKind {
-    pub const ALL: [SessionKind; 7] = [
+    pub const ALL: [SessionKind; 8] = [
         SessionKind::Ssh,
         SessionKind::Local,
         SessionKind::Sftp,
@@ -26,6 +27,7 @@ impl SessionKind {
         SessionKind::Rdp,
         SessionKind::Vnc,
         SessionKind::Serial,
+        SessionKind::S3,
     ];
 
     pub fn label(self) -> &'static str {
@@ -37,6 +39,7 @@ impl SessionKind {
             SessionKind::Rdp => "RDP",
             SessionKind::Vnc => "VNC",
             SessionKind::Serial => "Serial",
+            SessionKind::S3 => "S3",
         }
     }
 
@@ -49,6 +52,7 @@ impl SessionKind {
             SessionKind::Rdp => "rdp",
             SessionKind::Vnc => "vnc",
             SessionKind::Serial => "ser",
+            SessionKind::S3 => "s3",
         }
     }
 
@@ -56,12 +60,18 @@ impl SessionKind {
         match self {
             SessionKind::Ssh | SessionKind::Sftp => theme.ssh,
             SessionKind::Local => theme.local,
+            SessionKind::S3 => theme.info,
             _ => theme.tool,
         }
     }
 
     pub fn needs_host(self) -> bool {
-        !matches!(self, SessionKind::Local)
+        !matches!(self, SessionKind::Local | SessionKind::S3)
+    }
+
+    /// RDP and VNC launch external GUI clients rather than opening an app tab.
+    pub fn launches_externally(self) -> bool {
+        matches!(self, SessionKind::Rdp | SessionKind::Vnc)
     }
 
     pub fn is_terminal(self) -> bool {
@@ -79,6 +89,7 @@ impl SessionKind {
             "rdp" => SessionKind::Rdp,
             "vnc" => SessionKind::Vnc,
             "serial" => SessionKind::Serial,
+            "s3" | "aws" => SessionKind::S3,
             _ => SessionKind::Ssh,
         }
     }
@@ -149,6 +160,11 @@ pub struct Session {
     pub serial_baud: u32,
     pub color: String,
     pub note: String,
+    pub s3_endpoint: String,
+    pub s3_region: String,
+    pub s3_profile: String,
+    pub s3_access_key: String,
+    pub s3_bucket: String,
 }
 
 impl Default for Session {
@@ -165,7 +181,7 @@ impl Default for Session {
             key_path: String::new(),
             password_key: String::new(),
             proxy_jump: String::new(),
-            x11: false,
+            x11: true,
             compression: true,
             keepalive: 30,
             extra_args: String::new(),
@@ -174,6 +190,11 @@ impl Default for Session {
             serial_baud: 115_200,
             color: String::new(),
             note: String::new(),
+            s3_endpoint: String::new(),
+            s3_region: String::new(),
+            s3_profile: String::new(),
+            s3_access_key: String::new(),
+            s3_bucket: String::new(),
         }
     }
 }
@@ -238,6 +259,25 @@ impl Session {
                 if self.host.is_empty() { "/dev/ttyUSB0" } else { &self.host },
                 self.serial_baud
             ),
+            SessionKind::S3 => {
+                let mut parts: Vec<String> = Vec::new();
+                let bucket = self.s3_bucket.trim().trim_matches('/');
+                if !bucket.is_empty() {
+                    parts.push(format!("s3://{bucket}"));
+                } else if !self.s3_endpoint.trim().is_empty() {
+                    parts.push(self.s3_endpoint.trim().trim_end_matches('/').to_string());
+                } else if !self.s3_profile.trim().is_empty() {
+                    parts.push(format!("profile {}", self.s3_profile.trim()));
+                } else if !self.s3_access_key.trim().is_empty() {
+                    parts.push("access key".into());
+                } else {
+                    parts.push("AWS S3".into());
+                }
+                if !self.s3_region.trim().is_empty() {
+                    parts.push(self.s3_region.trim().to_string());
+                }
+                parts.join(" · ")
+            }
             SessionKind::Ssh | SessionKind::Sftp => {
                 let base = self.target();
                 if self.effective_port() == 22 {
@@ -262,18 +302,23 @@ impl Session {
         if self.name.trim().is_empty() {
             return Err("Name is required".into());
         }
-        if self.kind.needs_host() && self.host.trim().is_empty() {
-            return Err("Host is required".into());
-        }
         if self.kind == SessionKind::Serial {
             if self.host.trim().is_empty() {
                 return Err("Serial device is required (e.g. /dev/ttyUSB0)".into());
             }
+        } else if self.kind.needs_host() && self.host.trim().is_empty() {
+            return Err("Host is required".into());
         }
         if self.kind == SessionKind::Ssh || self.kind == SessionKind::Sftp {
             if self.auth == AuthMethod::Key && self.key_path.trim().is_empty() {
                 return Err("Key path is required for key authentication".into());
             }
+        }
+        if self.kind == SessionKind::S3
+            && self.auth == AuthMethod::Password
+            && self.s3_access_key.trim().is_empty()
+        {
+            return Err("S3 access key ID is required for password auth".into());
         }
         if let Ok(port) = self.port.to_string().parse::<u32>() {
             let _ = port;

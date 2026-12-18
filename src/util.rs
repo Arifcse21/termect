@@ -177,6 +177,128 @@ pub fn osc52_copy(text: &str) {
     let _ = out.flush();
 }
 
+fn clipboard_write_candidates() -> Vec<(&'static str, Vec<&'static str>)> {
+    let wayland = std::env::var_os("WAYLAND_DISPLAY")
+        .map(|v| !v.is_empty())
+        .unwrap_or(false);
+    let x11 = std::env::var_os("DISPLAY")
+        .map(|v| !v.is_empty())
+        .unwrap_or(false);
+    let mut candidates = Vec::new();
+    if wayland {
+        candidates.push(("wl-copy", vec![]));
+    }
+    if x11 {
+        candidates.push(("xclip", vec!["-selection", "clipboard", "-in"]));
+        candidates.push(("xsel", vec!["--clipboard", "--input"]));
+    }
+    candidates
+}
+
+fn clipboard_read_candidates() -> Vec<(&'static str, Vec<&'static str>)> {
+    let wayland = std::env::var_os("WAYLAND_DISPLAY")
+        .map(|v| !v.is_empty())
+        .unwrap_or(false);
+    let x11 = std::env::var_os("DISPLAY")
+        .map(|v| !v.is_empty())
+        .unwrap_or(false);
+    let mut candidates = Vec::new();
+    if wayland {
+        candidates.push(("wl-paste", vec!["--no-newline"]));
+    }
+    if x11 {
+        candidates.push(("xclip", vec!["-selection", "clipboard", "-o"]));
+        candidates.push(("xsel", vec!["--clipboard", "--output"]));
+    }
+    candidates
+}
+
+fn write_clipboard_tool(prog: &str, args: &[&str], text: &str) -> Result<(), String> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(prog)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("{prog}: {e}"))?;
+    let write_err = child
+        .stdin
+        .take()
+        .and_then(|mut stdin| stdin.write_all(text.as_bytes()).err());
+    let status = child.wait().map_err(|e| format!("{prog}: {e}"))?;
+    if let Some(e) = write_err {
+        return Err(format!("{prog}: {e}"));
+    }
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("{prog} exited with {status}"))
+    }
+}
+
+fn read_clipboard_tool(prog: &str, args: &[&str]) -> Result<String, String> {
+    use std::process::{Command, Stdio};
+    let output = Command::new(prog)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|e| format!("{prog}: {e}"))?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    } else {
+        let msg = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        Err(if msg.is_empty() {
+            format!("{prog} exited with {}", output.status)
+        } else {
+            msg
+        })
+    }
+}
+
+/// Copy text to the system clipboard through wl-copy/xclip/xsel, falling back
+/// to OSC 52 when no native clipboard tool is available. Returns the backend.
+pub fn clipboard_copy(text: &str) -> &'static str {
+    for (prog, args) in clipboard_write_candidates() {
+        if which(prog).is_none() {
+            continue;
+        }
+        if write_clipboard_tool(prog, &args, text).is_ok() {
+            return prog;
+        }
+    }
+    osc52_copy(text);
+    "OSC 52"
+}
+
+/// Read text from the system clipboard through wl-paste/xclip/xsel.
+pub fn clipboard_paste() -> Result<String, String> {
+    let candidates = clipboard_read_candidates();
+    if candidates.is_empty() {
+        return Err("Cannot paste: no graphical display clipboard available".into());
+    }
+    let mut found_tool = false;
+    let mut errors = Vec::new();
+    for (prog, args) in candidates {
+        if which(prog).is_none() {
+            continue;
+        }
+        found_tool = true;
+        match read_clipboard_tool(prog, &args) {
+            Ok(text) => return Ok(text),
+            Err(e) => errors.push(e),
+        }
+    }
+    if !found_tool {
+        Err("Cannot paste: install `wl-clipboard` (Wayland) or `xclip`/`xsel` (X11)".into())
+    } else {
+        Err(format!("Cannot read clipboard: {}", errors.join("; ")))
+    }
+}
+
 /// Read system load average (1 minute).
 pub fn load_avg() -> f32 {
     std::fs::read_to_string("/proc/loadavg")

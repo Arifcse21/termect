@@ -1,3 +1,4 @@
+use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Instant;
@@ -35,6 +36,44 @@ fn is_subsequence(needle: &str, haystack: &str) -> bool {
     true
 }
 
+/// Candidate FreeRDP binaries, including the versioned v3 names used by
+/// current distro packages (e.g. Arch ships `xfreerdp3` / `wlfreerdp3`).
+fn rdp_clients(
+    host: &str,
+    port: u16,
+    user: &str,
+    password: bool,
+) -> Vec<(String, Vec<String>)> {
+    let mut args = vec![format!("/v:{host}:{port}")];
+    if !user.trim().is_empty() {
+        args.push(format!("/u:{}", user.trim()));
+    }
+    args.push("/cert:ignore".into());
+    if password {
+        // FreeRDP 3 otherwise tries to read the password from a TTY and
+        // immediately exits when launched from a TUI with stdin redirected.
+        // /from-stdin also keeps the password out of the process list.
+        args.push("/from-stdin".into());
+        // FreeRDP also prompts for a domain when none is supplied (which
+        // fails without a TTY). A backslash in the user name supplies it.
+        if !user.contains('\\') {
+            args.push("/d:".into());
+        }
+    }
+
+    let wayland_only = std::env::var_os("WAYLAND_DISPLAY").is_some()
+        && std::env::var_os("DISPLAY").is_none();
+    let names = if wayland_only {
+        ["wlfreerdp3", "wlfreerdp", "xfreerdp3", "xfreerdp"]
+    } else {
+        ["xfreerdp3", "xfreerdp", "wlfreerdp3", "wlfreerdp"]
+    };
+    names
+        .into_iter()
+        .map(|name| (name.to_string(), args.clone()))
+        .collect()
+}
+
 impl App {
     pub fn resolve_password_for(&self, session: &Session) -> Option<String> {
         if session.auth == AuthMethod::Password {
@@ -55,7 +94,7 @@ impl App {
             Action::Menu => self.open_menu(None),
             Action::About => {
                 let body = format!(
-                    "Termect {}\n\nAn all-in-one terminal workspace for Linux, in the terminal.\n\n• Tabs with local shells, SSH, telnet, serial and network tools\n• SFTP file browser with upload/download\n• SSH port forwarding manager (-L / -R / -D)\n• Encrypted credential vault (Argon2id + ChaCha20-Poly1305)\n• Multi-exec, session logging, snippets, command palette, mouse support\n\nBuilt with Rust, ratatui and OpenSSH.",
+                    "Termect {}\n\nAn all-in-one terminal workspace for Linux, in the terminal.\n\n• Tabs with local shells, SSH, telnet, serial and network tools\n• SFTP and S3 file browsers with upload/download\n• SSH port forwarding manager (-L / -R / -D)\n• Encrypted credential vault (Argon2id + ChaCha20-Poly1305)\n• Multi-exec, session logging, snippets, command palette, mouse support\n\nBuilt with Rust, ratatui and OpenSSH.",
                     env!("CARGO_PKG_VERSION")
                 );
                 self.modal = Modal::Message {
@@ -110,11 +149,7 @@ impl App {
                 }
             }
             Action::Copy => self.copy_selection(),
-            Action::Paste => {
-                self.toast_info(
-                    "Use your terminal's paste shortcut (Ctrl+Shift+V / Cmd+V) — bracketed paste is supported",
-                );
-            }
+            Action::Paste => self.paste_clipboard(),
             Action::ScrollUp => self.scroll_active(|p| p.scroll_up(1)),
             Action::ScrollDown => self.scroll_active(|p| p.scroll_down(1)),
             Action::PageUp => {
@@ -162,7 +197,7 @@ impl App {
                 if self.files.is_some() {
                     self.focus = Focus::Files;
                 } else {
-                    self.toast_info("No file browser open for this tab (F3 on an SSH tab)");
+                    self.toast_info("No file browser open (F3 on an SSH/SFTP tab or open an S3 session)");
                 }
             }
             Action::RefreshFiles => self.files_refresh(),
@@ -182,6 +217,7 @@ impl App {
             Action::RunSnippet(id) => self.run_snippet(&id),
             Action::OpenSession(id) => self.open_session_by_id(&id),
             Action::LockVault => self.lock_vault(),
+            Action::UnlockVault => self.unlock_vault(),
             Action::SetMasterPassword => self.open_vault_change_form(),
         }
     }
@@ -396,7 +432,9 @@ impl App {
         match session.kind {
             SessionKind::Local => self.open_local_session(&session),
             SessionKind::Telnet | SessionKind::Serial => self.open_other_session(&session),
-            SessionKind::Rdp | SessionKind::Vnc => self.launch_external(&session),
+            SessionKind::Rdp => self.open_rdp_session(session),
+            SessionKind::Vnc => self.launch_external(&session, None),
+            SessionKind::S3 => self.open_s3_session(session),
             SessionKind::Ssh | SessionKind::Sftp => {
                 if session.auth == AuthMethod::Password {
                     let key = session.vault_password_key();
@@ -423,6 +461,123 @@ impl App {
                 }
             }
         }
+    }
+
+    fn open_rdp_session(&mut self, session: Session) {
+        if session.auth != AuthMethod::Password {
+            self.open_rdp_password_form(session);
+            return;
+        }
+        let key = session.vault_password_key();
+        match &self.vault {
+            VaultState::Unlocked(v) => {
+                if let Some(pw) = v.get(&key).map(|s| s.to_string()) {
+                    self.launch_external(&session, Some(&pw));
+                } else {
+                    self.open_rdp_password_form(session);
+                }
+            }
+            VaultState::Locked => self.open_vault_unlock(Some(Pending::OpenSession { session })),
+            VaultState::Missing => self.open_vault_create(Some(Pending::OpenSession { session })),
+        }
+    }
+
+    fn open_s3_session(&mut self, session: Session) {
+        let has_key = !session.s3_access_key.trim().is_empty();
+        if session.auth == AuthMethod::Password && !has_key {
+            self.error_box(
+                "S3 access key missing",
+                "Edit the session and enter the S3 access key ID (put the secret access key in Password).",
+            );
+            return;
+        }
+        if has_key {
+            let key = session.vault_password_key();
+            match &self.vault {
+                VaultState::Unlocked(v) => {
+                    if let Some(secret) = v.get(&key).map(|s| s.to_string()) {
+                        self.open_s3_browser(&session, Some(secret));
+                    } else {
+                        self.open_s3_secret_form(session);
+                    }
+                }
+                VaultState::Locked if session.auth == AuthMethod::Password => {
+                    self.open_vault_unlock(Some(Pending::OpenSession { session }));
+                }
+                VaultState::Missing if session.auth == AuthMethod::Password => {
+                    self.open_vault_create(Some(Pending::OpenSession { session }));
+                }
+                _ => self.open_s3_secret_form(session),
+            }
+        } else {
+            // Empty access key: use the profile / default AWS credential chain.
+            self.open_s3_browser(&session, None);
+        }
+    }
+
+    fn open_s3_secret_form(&mut self, session: Session) {
+        let key = session.s3_access_key.trim().to_string();
+        let help = format!(
+            "Secret access key for access key ID {key} — used for this browser session only. To store it in the vault, edit the session and enter it in the Password field (Auth becomes password)."
+        );
+        let fields = vec![super::Field::secret(
+            "S3 secret access key",
+            "",
+            "required for an explicit access key",
+        )];
+        self.modal = Modal::Form(FormState::new(
+            &format!("S3 login · {}", session.display_name()),
+            FormKind::S3Secret {
+                session: Box::new(session),
+            },
+            fields,
+            &help,
+        ));
+    }
+
+    pub fn open_s3_browser(&mut self, session: &Session, secret: Option<String>) {
+        let exe = match crate::s3::aws_exe() {
+            Ok(exe) => exe,
+            Err(e) => {
+                self.error_box("AWS CLI not found", e);
+                return;
+            }
+        };
+        let spec = crate::s3::spec_from_session(session, secret, exe);
+        let start = crate::s3::normalize_path(&session.s3_bucket);
+        self.files = Some(super::FileBrowser::new_s3(
+            session.display_name(),
+            spec,
+            start,
+        ));
+        self.files_open = true;
+        self.focus = Focus::Files;
+        self.files_request_list(None);
+        self.toast_info(format!(
+            "S3 file browser opened · {}",
+            session.display_name()
+        ));
+    }
+
+    fn open_rdp_password_form(&mut self, session: Session) {
+        let help = format!(
+            "Password for {}@{} — used for this launch only. To store it in the vault, edit the session and enter it in the Password field.",
+            session.user.trim(),
+            session.host.trim()
+        );
+        let fields = vec![super::Field::secret(
+            "RDP password",
+            "",
+            "required by the FreeRDP client",
+        )];
+        self.modal = Modal::Form(FormState::new(
+            &format!("RDP login · {}", session.display_name()),
+            FormKind::RdpPassword {
+                session: Box::new(session),
+            },
+            fields,
+            &help,
+        ));
     }
 
     pub fn open_ssh_session(&mut self, session: &Session, password: Option<String>) {
@@ -532,7 +687,7 @@ impl App {
         self.focus = Focus::Terminal;
     }
 
-    fn launch_external(&mut self, session: &Session) {
+    pub(super) fn launch_external(&mut self, session: &Session, password: Option<&str>) {
         if std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
             self.error_box(
                 "No graphical display",
@@ -545,15 +700,13 @@ impl App {
         }
         let host = session.host.trim().to_string();
         let port = session.effective_port();
+        let rdp_password = if session.kind == SessionKind::Rdp {
+            password
+        } else {
+            None
+        };
         let candidates: Vec<(String, Vec<String>)> = match session.kind {
-            SessionKind::Rdp => {
-                let mut x = vec![format!("/v:{host}:{port}")];
-                if !session.user.trim().is_empty() {
-                    x.push(format!("/u:{}", session.user.trim()));
-                }
-                x.push("/cert:ignore".into());
-                vec![("xfreerdp".to_string(), x.clone()), ("wlfreerdp".to_string(), x)]
-            }
+            SessionKind::Rdp => rdp_clients(&host, port, &session.user, rdp_password.is_some()),
             SessionKind::Vnc => {
                 let display = port.saturating_sub(5900);
                 let target = format!("{host}:{display}");
@@ -563,14 +716,29 @@ impl App {
         };
         for (prog, args) in &candidates {
             if util::which(prog).is_some() {
-                let res = Command::new(prog)
-                    .args(args)
-                    .stdin(Stdio::null())
+                let mut cmd = Command::new(prog);
+                cmd.args(args)
                     .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .spawn();
-                match res {
-                    Ok(_) => {
+                    .stderr(Stdio::null());
+                if rdp_password.is_some() {
+                    cmd.stdin(Stdio::piped());
+                } else {
+                    cmd.stdin(Stdio::null());
+                }
+                match cmd.spawn() {
+                    Ok(mut child) => {
+                        if let Some(pw) = rdp_password {
+                            if let Some(mut stdin) = child.stdin.take() {
+                                if let Err(e) = stdin.write_all(format!("{pw}\n").as_bytes()) {
+                                    let _ = child.kill();
+                                    self.error_box(
+                                        "Cannot pass password to FreeRDP",
+                                        format!("{prog}: {e}"),
+                                    );
+                                    return;
+                                }
+                            }
+                        }
                         self.toast_info(format!("Launched {prog} for {}", session.display_name()));
                     }
                     Err(e) => {
@@ -581,7 +749,7 @@ impl App {
             }
         }
         let hint = match session.kind {
-            SessionKind::Rdp => "Install `freerdp` (xfreerdp / wlfreerdp) to open RDP sessions.",
+            SessionKind::Rdp => "Install `freerdp` (xfreerdp3/xfreerdp or wlfreerdp3/wlfreerdp) to open RDP sessions.",
             _ => "Install `tigervnc` (vncviewer) to open VNC sessions.",
         };
         self.error_box(
@@ -678,17 +846,32 @@ impl App {
         }
     }
 
+    pub fn copy_text_to_clipboard(&mut self, text: &str) {
+        let backend = util::clipboard_copy(text);
+        let n = text.chars().count();
+        let msg = if backend == "OSC 52" {
+            format!("Copied {n} characters (OSC 52 clipboard)")
+        } else {
+            format!("Copied {n} characters to clipboard")
+        };
+        self.toast_info(msg);
+    }
+
     pub fn copy_selection(&mut self) {
         let text = self
             .active_tab()
             .and_then(|t| t.pane.selection_text());
         match text {
-            Some(t) if !t.is_empty() => {
-                util::osc52_copy(&t);
-                let n = t.chars().count();
-                self.toast_info(format!("Copied {n} characters (OSC 52 clipboard)"));
-            }
+            Some(t) if !t.is_empty() => self.copy_text_to_clipboard(&t),
             _ => self.toast_err("Nothing selected — drag the mouse over terminal text first"),
+        }
+    }
+
+    pub fn paste_clipboard(&mut self) {
+        match util::clipboard_paste() {
+            Ok(text) if text.is_empty() => self.toast_info("Clipboard is empty"),
+            Ok(text) => self.handle_paste(&text),
+            Err(e) => self.toast_err(e),
         }
     }
 
@@ -939,7 +1122,15 @@ impl App {
                 self.toast_info("Password vault locked");
             }
             VaultState::Locked => self.toast_info("Vault is already locked"),
-            VaultState::Missing => self.toast_info("No password vault yet — use Session ▸ Change vault password to create one"),
+            VaultState::Missing => self.toast_info("No password vault yet — use Session ▸ Unlock password vault to create one"),
+        }
+    }
+
+    pub fn unlock_vault(&mut self) {
+        match &self.vault {
+            VaultState::Unlocked(_) => self.toast_info("Password vault is already unlocked"),
+            VaultState::Locked => self.open_vault_unlock(None),
+            VaultState::Missing => self.open_vault_create(None),
         }
     }
 
@@ -1024,7 +1215,12 @@ impl App {
                     _ => None,
                 };
                 self.modal = Modal::None;
-                if pw.is_none() {
+                if pw.is_none()
+                    && !matches!(
+                        session.kind,
+                        SessionKind::Rdp | SessionKind::Vnc | SessionKind::S3
+                    )
+                {
                     self.toast_info(format!(
                         "No stored password for ‘{}’ — log in in the terminal",
                         session.display_name()
@@ -1040,7 +1236,52 @@ impl App {
         match session.kind {
             SessionKind::Ssh | SessionKind::Sftp => self.open_ssh_session(session, password),
             SessionKind::Local => self.open_local_session(session),
+            SessionKind::Rdp => match password {
+                Some(pw) => self.launch_external(session, Some(&pw)),
+                None => self.open_rdp_password_form(session.clone()),
+            },
+            SessionKind::Vnc => self.launch_external(session, None),
+            SessionKind::S3 => {
+                if password.is_some() {
+                    self.open_s3_browser(session, password);
+                } else if !session.s3_access_key.trim().is_empty() {
+                    self.open_s3_secret_form(session.clone());
+                } else if session.auth == AuthMethod::Password {
+                    self.error_box(
+                        "S3 access key missing",
+                        "Edit the session and enter the S3 access key ID (put the secret access key in Password).",
+                    );
+                } else {
+                    self.open_s3_browser(session, None);
+                }
+            }
             _ => self.open_session(session.clone()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rdp_clients_include_freerdp3_names() {
+        let names: Vec<String> = rdp_clients("host", 3389, "user", true)
+            .into_iter()
+            .map(|(name, args)| {
+                assert!(args.iter().any(|a| a == "/v:host:3389"));
+                assert!(args.iter().any(|a| a == "/u:user"));
+                assert!(args.iter().any(|a| a == "/from-stdin"));
+                assert!(args.iter().any(|a| a == "/d:"));
+                assert!(!args.iter().any(|a| a.starts_with("/p:")));
+                name
+            })
+            .collect();
+        for expected in ["xfreerdp3", "xfreerdp", "wlfreerdp3", "wlfreerdp"] {
+            assert!(names.iter().any(|n| n == expected), "missing {expected}");
+        }
+        let domain_user = &rdp_clients("host", 3389, "LAB\\alice", true)[0].1;
+        assert!(domain_user.iter().any(|a| a == "/from-stdin"));
+        assert!(!domain_user.iter().any(|a| a == "/d:"));
     }
 }

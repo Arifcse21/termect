@@ -2,7 +2,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::Frame;
 
-use crate::app::{App, Focus};
+use crate::app::{App, Focus, Hit};
 use crate::secrets::VaultState;
 use crate::theme::Theme;
 use crate::util;
@@ -114,6 +114,9 @@ pub fn render(app: &mut App, f: &mut Frame, rect: Rect, theme: &Theme) {
         let r = Rect::new(x, rect.y, w, 1);
         fill(buf, r, *style);
         put(buf, x, rect.y, w, text, *style);
+        if text.starts_with(" VAULT:") {
+            app.hits.push((r, Hit::VaultBadge));
+        }
         x = x.saturating_add(display_width(text));
     }
 

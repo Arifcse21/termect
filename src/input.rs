@@ -55,6 +55,7 @@ pub enum Action {
     RunSnippet(String),
     OpenSession(String),
     LockVault,
+    UnlockVault,
     SetMasterPassword,
     Noop,
 }
@@ -112,6 +113,7 @@ impl Action {
             Action::RunSnippet(id) => format!("run-snippet:{id}"),
             Action::OpenSession(id) => format!("open-session:{id}"),
             Action::LockVault => "lock-vault".into(),
+            Action::UnlockVault => "unlock-vault".into(),
             Action::SetMasterPassword => "set-master-password".into(),
             Action::Noop => "noop".into(),
         }
@@ -181,6 +183,7 @@ impl Action {
             "new-tunnel" => Action::NewTunnel,
             "new-snippet" => Action::NewSnippet,
             "lock-vault" => Action::LockVault,
+            "unlock-vault" => Action::UnlockVault,
             "set-master-password" => Action::SetMasterPassword,
             _ => return None,
         })
@@ -209,8 +212,8 @@ impl Action {
             Action::ToggleLog => "Toggle session logging".into(),
             Action::ClearScrollback => "Clear terminal scrollback".into(),
             Action::ToggleMulti => "Toggle multi-exec (broadcast input)".into(),
-            Action::Copy => "Copy selection to clipboard (OSC 52)".into(),
-            Action::Paste => "Paste clipboard (terminal paste)".into(),
+            Action::Copy => "Copy selection to clipboard".into(),
+            Action::Paste => "Paste from clipboard".into(),
             Action::ScrollUp => "Scroll up one line".into(),
             Action::ScrollDown => "Scroll down one line".into(),
             Action::PageUp => "Scroll up one page".into(),
@@ -218,7 +221,7 @@ impl Action {
             Action::ScrollTop => "Scroll to top of scrollback".into(),
             Action::ScrollBottom => "Scroll to bottom (live screen)".into(),
             Action::ToggleSidebar => "Toggle sessions sidebar".into(),
-            Action::ToggleFiles => "Toggle SFTP file browser".into(),
+            Action::ToggleFiles => "Toggle SFTP/S3 file browser".into(),
             Action::ToggleTheme => "Cycle color theme".into(),
             Action::FocusNext => "Focus next pane".into(),
             Action::FocusSidebar => "Focus sessions sidebar".into(),
@@ -227,9 +230,9 @@ impl Action {
             Action::RefreshFiles => "Refresh file listing".into(),
             Action::Upload => "Upload a local file or folder…".into(),
             Action::Download => "Download selected file or folder…".into(),
-            Action::NewDir => "New remote directory…".into(),
+            Action::NewDir => "New remote directory (SFTP)…".into(),
             Action::DeleteFile => "Delete selected remote entry".into(),
-            Action::RenameFile => "Rename selected remote entry…".into(),
+            Action::RenameFile => "Rename selected remote entry (SFTP)…".into(),
             Action::ToggleHidden => "Show/hide hidden files".into(),
             Action::Tunnels => "Open port-forwarding manager".into(),
             Action::NewTunnel => "New port-forwarding tunnel…".into(),
@@ -238,6 +241,7 @@ impl Action {
             Action::RunSnippet(id) => format!("Snippet: run {id}"),
             Action::OpenSession(id) => format!("Open session: {id}"),
             Action::LockVault => "Lock password vault".into(),
+            Action::UnlockVault => "Unlock password vault…".into(),
             Action::SetMasterPassword => "Change vault master password…".into(),
             Action::Noop => "No-op".into(),
         }
@@ -276,11 +280,11 @@ impl Action {
             | Action::NewDir
             | Action::DeleteFile
             | Action::RenameFile
-            | Action::ToggleHidden => "SFTP",
+            | Action::ToggleHidden => "Files",
             Action::Tunnels | Action::NewTunnel => "Tunnels",
             Action::Tool(_) => "Tools",
             Action::NewSnippet | Action::RunSnippet(_) => "Snippets",
-            Action::LockVault | Action::SetMasterPassword => "Vault",
+            Action::LockVault | Action::UnlockVault | Action::SetMasterPassword => "Vault",
             _ => "App",
         }
     }
@@ -314,6 +318,7 @@ impl Action {
             Tunnels,
             NewTunnel,
             NewSnippet,
+            UnlockVault,
             LockVault,
             SetMasterPassword,
         ];

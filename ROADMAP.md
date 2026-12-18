@@ -16,6 +16,8 @@ what is still planned.
 | Import hosts from `~/.ssh/config` | Done |
 | SFTP file browser side panel: list, mkdir, upload (file/folder), download, rename, delete, hidden toggle, refresh | Done (via `sftp` batch client) |
 | Background SFTP transfers with progress bar, percentage, bytes, current file, cancel, partial cleanup | Done (Transfers modal + running banner) |
+| S3 / S3-compatible browser: buckets/prefixes, upload, download, delete, profiles/default AWS credentials, vault-stored secret access keys, custom endpoint | Done (via external AWS CLI; coarse progress, no folder create/rename or bucket delete) |
+| Background S3 transfers in the Transfers modal with cancel (stops `aws` child, cleans partial single-file download) | Done |
 | SSH tunnels: local `-L`, remote `-R`, dynamic SOCKS `-D`, save/start/stop, auto-start, logs | Done (standalone `ssh -N` per tunnel) |
 | Encrypted password vault (Argon2id + ChaCha20-Poly1305), lock/unlock, change password | Done |
 | Network tools: Ping, Traceroute, DNS lookup, Whois, TCP port check, curl, Wake-on-LAN | Done |
@@ -24,10 +26,10 @@ what is still planned.
 | Menus (mouse + keyboard), F-keys, Ctrl+Shift shortcuts, leader key, remappable bindings | Done |
 | Session logging to files | Done |
 | Multi-exec broadcast to all tabs | Done |
-| Terminal scrollback, selection, OSC 52 copy, bracketed paste, mouse reporting | Done |
+| Terminal scrollback, selection, system clipboard via Ctrl+Shift+C/V (with OSC 52 fallback), bracketed paste, mouse reporting | Done |
 | Themes, configurable layout/scrollback | Done |
 | Telnet and serial sessions | Done (external `telnet`, `picocom`/`screen`/`minicom`) |
-| RDP / VNC sessions | Done as launchers for `xfreerdp`/`wlfreerdp` and `vncviewer` |
+| RDP / VNC sessions | Done as launchers for `xfreerdp3`/`wlfreerdp3` (`xfreerdp`/`wlfreerdp` on older FreeRDP) and `vncviewer`; RDP passwords come from the vault or an in-app prompt and are passed via stdin |
 | Help screen, about dialog, config/data/cache directory overrides | Done |
 
 ## Planned / ideas
@@ -37,7 +39,7 @@ what is still planned.
 - Find/search in scrollback (`Ctrl+Shift+F` style dialog with highlights)
 - Drag-and-drop / paste file paths to upload in SFTP
 - Built-in graphical file picker for upload/download paths
-- Queued/parallel SFTP transfers with retry and resume
+- Queued/parallel SFTP/S3 transfers with retry and resume
 - Session restore on startup (reopen last tabs)
 - Configurable status bar segments and tab-position options
 - Scrollback export (save buffer to file), wider Unicode/emoji width handling
@@ -57,6 +59,7 @@ what is still planned.
 - Embedded RDP/VNC rendering inside the TUI (e.g. via a framebuffer viewer)
 - Macro recorder / playback for repetitive multi-exec commands
 - Import legacy terminal-suite session files, PuTTY session registry and `.ppk` keys
+- Native S3 browser backend without the external AWS CLI, and S3 object rename/copy + bucket management
 - Snippet folders and parameterized snippets
 - Per-session terminal appearance (font/color overrides)
 - Password vault import/export (encrypted backup), per-entry metadata

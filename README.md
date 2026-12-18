@@ -1,14 +1,14 @@
 # Termect
 
 A terminal workspace for Linux that runs **inside your terminal** (TUI):
-tabs, SSH, SFTP, tunnels, an encrypted vault and network tools in one place.
+tabs, SSH, SFTP, S3, tunnels, an encrypted vault and network tools in one place.
 Built with Rust, [ratatui](https://ratatui.rs) and [vt100](https://crates.io/crates/vt100),
 with mouse and keyboard support.
 
 One window gives you: tabs with real PTYs, SSH sessions (with a connection-sharing
-ControlMaster), an SFTP file browser side-by-side with your session, SSH tunnels,
-an encrypted password vault, network tools, command snippets, session logging,
-multi-exec broadcast and more.
+ControlMaster), SFTP and S3 file browsers side-by-side with your session, SSH
+tunnels, an encrypted password vault, network tools, command snippets, session
+logging, multi-exec broadcast and more.
 
 ```
 ┌ Sessions ─────┬─ [Local shell] [prod-web] [+] ─────────────────┬─ SFTP /home/me ─────┐
@@ -24,16 +24,17 @@ multi-exec broadcast and more.
 ## Features
 
 - **Tabs & panes** — multiple PTY tabs (local shell, SSH, SFTP, telnet, serial), rename,
-  reconnect, close confirmation, clickable tab bar, session sidebar, SFTP file panel.
-- **Mouse support** — click tabs, sidebar sessions (double-click to open), menu bar
+  reconnect, close confirmation, clickable tab bar, session sidebar, SFTP/S3 file panel.
+- **Mouse support** — click tabs, sidebar sessions (RDP/VNC launch on click;
+  other sessions double-click to open), menu bar
   dropdowns, modal buttons, screen focus, scroll wheel in terminal scrollback, and
-  drag selection (auto-copied through OSC 52). Mouse is forwarded to full-screen
+  drag selection (auto-copied to the clipboard). Mouse is forwarded to full-screen
   apps that request it.
 - **Terminal emulation** — `vt100` emulator with scrollback (default 10,000 lines),
   256-color / truecolor, alternate screen, bracketed paste, mouse reporting,
   Kitty keyboard protocol (pushed on start when supported, legacy fallback).
 - **SSH** — uses system OpenSSH. Password/key/agent/keyboard-interactive auth,
-  jump hosts, X11 forwarding, compression, keepalive, extra args, startup command,
+  jump hosts, X11 forwarding (on by default), compression, keepalive, extra args, startup command,
   Ctrl+Shift+R reconnect. Stored passwords are injected via `SSH_ASKPASS`; the
   password never appears on the command line. Sessions in the same run share one
   connection using `ControlMaster=auto` / `ControlPath` / `ControlPersist`.
@@ -41,14 +42,27 @@ multi-exec broadcast and more.
   upload local files/folders, download, mkdir, rename, delete (confirmed),
   toggle hidden files, refresh (F5). Uses the system `sftp` client in batch mode
   over the shared SSH connection for browsing and file operations.
-- **Background transfers (progress + cancel)** — uploads and downloads run in
-  the background and open a Transfers modal with a progress bar, percentage,
-  transferred/total bytes, current file name and a clickable `✕ cancel` button
-  (`x` cancels the selected job, `Esc` closes the modal while transfers keep
-  running). A clickable running banner in the SFTP panel (or `t`) reopens it.
-  Cancelling stops the transfer and removes the partial file. Each transfer
-  uses its own short-lived SSH connection so cancellation reliably closes the
-  PTY and remote subsystem.
+- **S3 browser** — saved S3 sessions (Type = S3, labeled `s3`) open a global S3
+  panel in the Files area: list buckets, browse prefixes, upload local
+  files/folders, download files/folders, and delete objects or recursively delete
+  prefixes (confirmed). Works with AWS S3 and S3-compatible endpoints (MinIO,
+  Ceph RGW, Cloudflare R2, …) through the external `aws` CLI. Create-folder and
+  rename are intentionally unsupported for S3 (folders are implicit prefixes);
+  removing whole buckets is intentionally rejected. S3 credentials are passed to
+  the `aws` child process only through environment variables, never argv. Use an
+  AWS profile/default credential chain, or enter an access key ID plus secret
+  access key (the secret is stored in the encrypted vault when Auth = password;
+  missing secrets prompt in-app).
+- **Background transfers (progress + cancel)** — SFTP and S3 uploads/downloads
+  run in the background and open a Transfers modal with a progress bar,
+  percentage, transferred/total bytes, current file name and a clickable
+  `✕ cancel` button (`x` cancels the selected job, `Esc` closes the modal while
+  transfers keep running). A clickable running banner in the Files panel (or
+  `t`) reopens it. Cancelling stops the transfer and removes the partial SFTP
+  file (and a partial single-file S3 download). Each SFTP transfer uses its own
+  short-lived SSH connection so cancellation reliably closes the PTY and remote
+  subsystem; S3 transfers cancel the `aws` child process and show coarse
+  per-item progress.
 - **Tunnels (F4)** — local (`-L`), remote (`-R`) and dynamic SOCKS (`-D`) port
   forwarding attached to a saved SSH session. Start/stop, auto-start option,
   live status, per-tunnel logs under the cache directory.
@@ -56,8 +70,11 @@ multi-exec broadcast and more.
   (19 MiB, t=2) + ChaCha20-Poly1305. Create/change master password, store named
   passwords, lock/unlock per run, zeroized on drop. Session forms can save the
   password straight into the vault.
-- **Sessions** — saved SSH/SFTP/local/telnet/serial/RDP/VNC sessions grouped in the
-  sidebar; add/edit/delete; import hosts from `~/.ssh/config` (Ctrl+Shift+I).
+- **Sessions** — saved SSH/SFTP/S3/local/telnet/serial/RDP/VNC sessions grouped in the
+  sidebar; add/edit/delete; import hosts from `~/.ssh/config` (Ctrl+Shift+I). The
+  session editor dynamically shows only the fields relevant to the selected Type
+  (plus SSH key path when Auth = key; hidden values survive Type changes while the
+  form stays open, and only the selected Type's settings are saved).
 - **Tools menu** — Ping, Traceroute, DNS lookup, Whois, TCP port check, curl fetch,
   Wake-on-LAN. Each opens in its own tab. `termect --wol <mac> [broadcast]` also works.
 - **Snippets** — save named commands (Tools ▸ New command snippet), run them from
@@ -68,12 +85,16 @@ multi-exec broadcast and more.
   `mono`, `light`), remappable keybindings, configurable panel widths and scrollback.
 
 External programs used when the matching session kind is opened: `telnet`,
-`picocom`/`screen`/`minicom` (serial), `xfreerdp`/`wlfreerdp` (RDP) and
-`vncviewer` (VNC). RDP/VNC launch the installed GUI client on `$DISPLAY`.
+`picocom`/`screen`/`minicom` (serial), `xfreerdp3`/`xfreerdp`/`wlfreerdp3`/`wlfreerdp` (RDP),
+`vncviewer` (VNC) and `aws` (S3/S3-compatible browser). RDP/VNC launch the installed
+GUI client on `$DISPLAY`.
+When an RDP session has a vault-stored password (Auth = password), Termect unlocks the
+vault and feeds it to FreeRDP through stdin (`/from-stdin`, never argv); otherwise it
+asks for the RDP password in an in-app prompt before launching.
 
 ## Requirements
 
-- Linux (x86_64 or aarch64)
+- Linux (x86_64 or aarch64), or Windows via WSL
 - Rust toolchain (stable, via [rustup](https://rustup.rs))
 - OpenSSH client (`ssh`, `sftp`) on `PATH`
 - A terminal with reasonable Unicode/256-color support. For Ctrl+Shift shortcuts,
@@ -82,9 +103,50 @@ External programs used when the matching session kind is opened: `telnet`,
   recent Alacritty/Kitty-compatible terminals) is recommended. Everything still
   works with legacy encodings; F-keys and Ctrl-letter keybindings are available.
 - Optional tools: `ping`, `traceroute`/`tracepath`, `dig`/`nslookup`/`host`,
-  `whois`, `curl`, `telnet`, `picocom`, `xfreerdp`, `vncviewer`.
+  `whois`, `curl`, `telnet`, `picocom`, `freerdp` (`xfreerdp3`/`wlfreerdp3`), `vncviewer`,
+  and AWS CLI v2 (`aws`) for S3 sessions.
 
-## Build & install
+## Install
+
+### One-line installer (Linux, macOS, WSL)
+
+```sh
+curl -fsSL https://arifcse21.com/install.sh | sh
+```
+
+The script detects your OS and architecture (`x86_64` / `aarch64` Linux glibc or
+musl, and `x86_64` / `aarch64` macOS), downloads the matching
+`termect-<target>.tar.gz` from `https://arifcse21.com/releases/latest/` (falling
+back to GitHub Releases), verifies `SHA256SUMS` when present, and installs
+`termect` to `~/.local/bin` (or `/usr/local/bin` when run as root). If no
+prebuilt archive is available it falls back to cloning the repository and
+running `cargo build --release --locked` when Cargo is installed.
+
+**Windows:** Termect currently needs Unix PTYs, so native Windows is not
+supported. Install and run it inside [WSL](https://learn.microsoft.com/windows/wsl/):
+
+```sh
+wsl sh -c "curl -fsSL https://arifcse21.com/install.sh | sh"
+```
+
+From Git Bash / MSYS2 / Cygwin, the installer automatically delegates to
+`wsl.exe` when available. Platform target support in the installer is wired up
+for macOS, but Termect is primarily developed and tested on Linux.
+
+Installer environment overrides:
+
+| Variable | Meaning |
+| --- | --- |
+| `TERMECT_VERSION` | `latest` (default) or a release tag such as `v0.1.0` |
+| `TERMECT_INSTALL_DIR` | install directory (default: `~/.local/bin`, or `/usr/local/bin` as root) |
+| `TERMECT_SITE_URL` | site hosting `install.sh` and releases (default: `https://arifcse21.com`) |
+| `TERMECT_RELEASE_BASE_URL` | exact base URL containing `termect-<target>.tar.gz` and `SHA256SUMS` |
+| `TERMECT_FORCE_SOURCE=1` | skip prebuilt archives and build from source |
+| `TERMECT_REQUIRE_CHECKSUM=1` | fail if `SHA256SUMS` is missing |
+| `TERMECT_NO_WSL=1` | do not auto-delegate from Git Bash to WSL |
+| `TERMECT_WSL_DISTRO` | specific WSL distribution to install into |
+
+### From source
 
 ```sh
 cargo build --release
@@ -108,9 +170,9 @@ Default bindings (also shown in F1 help and the menus):
 | --- | --- |
 | Help | `F1` |
 | Toggle sessions sidebar | `F2`, `Ctrl+Shift+E` |
-| Toggle SFTP file browser | `F3`, `Ctrl+Shift+F` |
+| Toggle SFTP/S3 file browser | `F3`, `Ctrl+Shift+F` |
 | Tunnels manager | `F4` |
-| Refresh SFTP listing | `F5` |
+| Refresh file listing | `F5` |
 | Focus next pane | `F6` |
 | Menu bar | `F9` |
 | Command palette | `Ctrl+P`, `Ctrl+Shift+P` |
@@ -123,13 +185,13 @@ Default bindings (also shown in F1 help and the menus):
 | Next / previous tab | `Ctrl+Tab` / `Ctrl+Shift+Tab`, `Alt+Left` / `Alt+Right` |
 | Select tab 1–9 | `Alt+1` … `Alt+9` |
 | Quit | `Ctrl+Shift+Q` |
-| Copy selection (OSC 52) | `Ctrl+Shift+C` |
-| Paste | `Ctrl+Shift+V` |
+| Copy selection | `Ctrl+Shift+C` |
+| Paste from clipboard | `Ctrl+Shift+V` |
 | Clear scrollback | `Ctrl+Shift+K` |
 | Toggle session logging | `Ctrl+Shift+L` |
 | Toggle multi-exec broadcast | `Ctrl+Shift+M` |
 | Import `~/.ssh/config` | `Ctrl+Shift+I` |
-| Upload / download (SFTP) | `Ctrl+Shift+U` / `Ctrl+Shift+D` |
+| Upload / download (SFTP or S3) | `Ctrl+Shift+U` / `Ctrl+Shift+D` |
 | Transfers modal / cancel selected | `t` (files panel) / `x` (modal) |
 | Scroll up / down | `Shift+Up` / `Shift+Down` |
 | Page up / down | `Shift+PgUp` / `Shift+PgDn` |
@@ -147,7 +209,8 @@ and every button is clickable.
 
 - **Tab bar**: click to switch, click `×` to close, click `+` to add a local tab,
   middle-click to close.
-- **Sidebar**: single click selects a session, double-click opens it.
+- **Sidebar**: single click selects a session, double-click opens it; RDP/VNC
+  sessions launch their GUI client on single click.
 - **Menu bar**: click a title to open its dropdown, click outside to dismiss.
 - **File browser**: click a row to select, double-click a directory to enter,
   scroll wheel scrolls. Buttons in the panel footer are clickable.
@@ -167,6 +230,7 @@ Directories follow XDG paths and can be overridden:
 Other environment variables:
 
 - `TERMECT_SSH` — path/name of the SSH client binary (default `ssh`).
+- `TERMECT_AWS` — path/name of the AWS CLI binary used for S3 sessions (default `aws`).
 - `TERMECT_KEYBOARD_ENHANCEMENT=0` — do not push the Kitty keyboard protocol at startup.
 - `TERMECT_ASKPASS_SECRET` — internal, used by `termect --askpass`.
 
@@ -208,8 +272,11 @@ timestamps = false
 
 - `sessions.toml` stores `[[session]]` entries (id, name, group, kind, host, port, user,
   auth, key_path, password_key, proxy_jump, x11, compression, keepalive, extra_args,
-  startup, local_cwd, serial_baud, color, note). Prefer editing them through the UI
-  (Session ▸ New/Edit session) so validation applies.
+  startup, local_cwd, serial_baud, color, note, s3_endpoint, s3_region, s3_profile,
+  s3_access_key, s3_bucket). Prefer editing them through the UI
+  (Session ▸ New/Edit session) so validation applies. For S3 sessions, `s3_bucket`
+  is the optional starting bucket/prefix and the secret access key (when Auth is
+  password) is stored in the vault under the session's `password_key`.
 - `tunnels.toml` stores `[[tunnels]]` entries (id, name, session_id, direction,
   local_port, remote_host, remote_port, auto_start).
 - `snippets.toml` stores named snippets runnable from the palette.
@@ -222,10 +289,18 @@ timestamps = false
 - A session stores only the vault entry name (`password_key`), never the password in
   `sessions.toml`. When opening an SSH/SFTP tab, the decrypted password is passed to
   OpenSSH through an internal askpass helper (`termect --askpass`) and the
-  environment variable is cleared from non-SSH child processes.
-- The vault is unlocked for the current run only; use Session ▸ Lock password vault
-  to drop the key. If the vault does not exist, Session ▸ Change vault password
-  creates it.
+  environment variable is cleared from non-SSH child processes. For S3 sessions,
+  an S3 access key ID plus Password saves the secret access key in the vault and
+  passes it to the `aws` child only via `AWS_SECRET_ACCESS_KEY` (never argv);
+  missing secrets prompt in-app, and an empty access key uses the selected AWS
+  profile or the default AWS credential chain.
+- The vault starts locked on each run and is unlocked only for that run; use
+  Session ▸ Unlock password vault (or click the `VAULT:LOCKED` status badge) to
+  open it, and Session ▸ Lock password vault to drop the key. Opening a session
+  that uses a stored password or saving a new one while locked prompts for the
+  master password. If the vault does not exist, Unlock/Change vault password
+  creates it. Entering a password in a session form switches Auth to password
+  and stores the password only after the vault is unlocked.
 - Sessions with no stored password use the SSH agent, a key file, or prompt normally
   inside the PTY.
 
@@ -241,15 +316,28 @@ kill its process group and close the PTY/remote channel cleanly.
 
 ## Notes & limitations
 
-- RDP and VNC sessions launch external graphical clients (`xfreerdp`/`wlfreerdp`,
-  `vncviewer`); there is no embedded X server or embedded RDP widget in the TUI.
+- RDP and VNC sessions launch external graphical clients (`xfreerdp3`/`wlfreerdp3`
+  or the older `xfreerdp`/`wlfreerdp`, and `vncviewer`); there is no embedded X
+  server or embedded RDP widget in the TUI. FreeRDP 3 needs a password before it
+  connects, so RDP sessions with Auth = password read it from the vault, and other
+  RDP sessions prompt for it in-app first (passwords are sent via stdin, not argv).
 - Serial sessions need `picocom`, `screen` or `minicom`; telnet needs `telnet`.
 - The `sftp` panel works through the OpenSSH `sftp` client in batch mode, so it needs
   a working `sftp-server` subsystem on the remote host.
-- Standard terminal copy/paste shortcuts often get intercepted by the outer terminal;
-  Termect uses `Ctrl+Shift+C`/`Ctrl+Shift+V` and OSC 52, so enable clipboard access
-  in your terminal emulator if you want copying to reach the system clipboard.
+- Copy/paste shortcuts are handled inside Termect: `Ctrl+Shift+C`/`Ctrl+Shift+V`
+  use `wl-copy`/`wl-paste` on Wayland or `xclip`/`xsel` on X11 (with OSC 52 as a
+  copy fallback). Install `wl-clipboard` and/or `xclip` so paste can read the system
+  clipboard; terminal bracketed paste also works.
 - `known_hosts` handling is delegated to OpenSSH; host-key prompts appear in the tab.
+- The S3 browser delegates operations to AWS CLI (`aws s3api` / `aws s3`), so S3
+  sessions need AWS CLI v2 (or a compatible `aws` binary) and configured
+  credentials/profile or environment variables. S3-compatible services use the
+  optional `S3 endpoint` field (`--endpoint-url`), e.g. `http://localhost:9000`;
+  set a Region if the service/config does not provide one (most S3-compatible
+  services accept `us-east-1`). S3 transfers show coarse progress, cancelling
+  stops the `aws` process, and renaming/creating empty prefixes or deleting whole
+  buckets is not supported. Deleting an S3 prefix recursively deletes every
+  object under it.
 
 See [ROADMAP.md](ROADMAP.md) for implemented vs. planned features.
 
@@ -261,12 +349,29 @@ cargo test
 cargo build --release
 ```
 
+### Hosting releases for the installer
+
+Serve `install.sh` at `https://arifcse21.com/install.sh` and place release
+archives plus checksums at:
+
+- `https://arifcse21.com/releases/latest/termect-<target>.tar.gz`
+- `https://arifcse21.com/releases/latest/SHA256SUMS`
+- versioned: `https://arifcse21.com/releases/v<version>/...`
+
+Each archive must contain an executable named `termect`. Supported target names
+are `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`,
+`x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`,
+`x86_64-apple-darwin` and `aarch64-apple-darwin`. `SHA256SUMS` uses the standard
+`sha256sum` format (`<hash>  <filename>`). The installer falls back to the same
+assets under `https://github.com/Arifcse21/termect/releases/...` and then to a
+source build.
+
 The codebase is a single binary crate:
 
 - `src/main.rs` — CLI (`--ssh`, `--cwd`, hidden `--askpass`, `--wol`) and startup
-- `src/app/` — state, event loop, actions, forms, dialogs, SFTP operations, tunnels
+- `src/app/` — state, event loop, actions, forms, dialogs, SFTP/S3 browser operations, tunnels
 - `src/input.rs` — key chords, keymap, leader bindings, action ids
 - `src/term.rs` — PTY + vt100 emulation, key/mouse encoding, rendering
 - `src/ui/` — ratatui widgets: sidebar, tabs/terminal, files, modals, palette, menus
-- `src/ssh.rs`, `src/sftp.rs`, `src/tunnel.rs`, `src/session.rs` — session/transfer plumbing
+- `src/ssh.rs`, `src/sftp.rs`, `src/s3.rs`, `src/tunnel.rs`, `src/session.rs` — session/transfer plumbing
 - `src/secrets.rs` — encrypted vault; `src/tools.rs` — network tools; `src/config.rs` — settings
