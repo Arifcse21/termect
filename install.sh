@@ -1,16 +1,19 @@
 #!/bin/sh
 # Termect one-line installer for Linux, macOS and WSL.
 #
-#   curl -fsSL https://termect.arifcse21.com/install.sh | sh
+#   curl -fsSL https://termect.arifcse21.com/install | sh
 #
 # Environment overrides:
 #   TERMECT_VERSION            latest (default) or a release tag such as v0.1.0
 #   TERMECT_INSTALL_DIR        install directory (default: ~/.local/bin, or
 #                              /usr/local/bin when run as root)
-#   TERMECT_SITE_URL           site hosting install.sh and releases (default:
+#   TERMECT_SITE_URL           site hosting /install and releases (default:
 #                              https://termect.arifcse21.com)
-#   TERMECT_RELEASE_BASE_URL   exact base URL containing termect-<target>.tar.gz
+#   TERMECT_RELEASE_BASE_URL   exact base URL containing
+#                              termect-<target>.tar.gz, termect-uninstall.sh
 #                              and SHA256SUMS
+#   TERMECT_INSTALL_SCRIPT_URL installer URL used when delegating to WSL
+#                              (default: $TERMECT_SITE_URL/install)
 #   TERMECT_REPO               GitHub owner/repo fallback (default:
 #                              Arifcse21/termect)
 #   TERMECT_REQUIRE_CHECKSUM=1 fail if SHA256SUMS is missing
@@ -22,7 +25,7 @@ SITE_URL="${TERMECT_SITE_URL:-https://termect.arifcse21.com}"
 SITE_URL="${SITE_URL%/}"
 REPO="${TERMECT_REPO:-Arifcse21/termect}"
 VERSION="${TERMECT_VERSION:-latest}"
-SCRIPT_URL="${TERMECT_INSTALL_SCRIPT_URL:-$SITE_URL/install.sh}"
+SCRIPT_URL="${TERMECT_INSTALL_SCRIPT_URL:-$SITE_URL/install}"
 
 if [ -n "${TERMECT_INSTALL_DIR:-}" ]; then
     INSTALL_DIR="$TERMECT_INSTALL_DIR"
@@ -148,12 +151,8 @@ download() {
     fi
 }
 
-verify_checksum() {
-    sums="$1"
-    file="$2"
-    name="$3"
-
-    expected=$(awk -v name="$name" '
+checksum_entry() {
+    awk -v name="$2" '
         {
             f = $2
             sub(/^\*/, "", f)
@@ -163,7 +162,15 @@ verify_checksum() {
                 exit
             }
         }
-    ' "$sums")
+    ' "$1"
+}
+
+verify_checksum() {
+    sums="$1"
+    file="$2"
+    name="$3"
+
+    expected=$(checksum_entry "$sums" "$name")
     [ -n "$expected" ] || die "SHA256SUMS has no entry for $name"
 
     actual=""
@@ -185,6 +192,7 @@ verify_checksum() {
 }
 
 bin_path=""
+release_base=""
 
 try_release_base() {
     base="${1%/}"
@@ -220,7 +228,35 @@ try_release_base() {
         bin_path=$(find "$extract" -type f -name termect 2>/dev/null | head -n 1 || true)
     fi
     [ -n "$bin_path" ] || die "$asset does not contain a termect binary"
+    release_base="$base"
     return 0
+}
+
+fetch_uninstaller() {
+    dest="$tmpdir/termect-uninstall.sh"
+    rm -f "$dest"
+
+    if [ -n "$release_base" ]; then
+        if download "$release_base/termect-uninstall.sh" "$dest" 2>/dev/null && [ -s "$dest" ]; then
+            if [ -s "$tmpdir/SHA256SUMS" ] && [ -n "$(checksum_entry "$tmpdir/SHA256SUMS" termect-uninstall.sh)" ]; then
+                verify_checksum "$tmpdir/SHA256SUMS" "$dest" termect-uninstall.sh
+            fi
+            log "Downloaded termect-uninstall.sh"
+            return 0
+        fi
+        rm -f "$dest"
+    fi
+
+    raw_ref="main"
+    if [ "$VERSION" != "latest" ]; then
+        raw_ref="$VERSION"
+    fi
+    if download "https://raw.githubusercontent.com/$REPO/$raw_ref/termect-uninstall.sh" "$dest" 2>/dev/null && [ -s "$dest" ]; then
+        log "Downloaded termect-uninstall.sh"
+        return 0
+    fi
+    rm -f "$dest"
+    return 1
 }
 
 if [ -n "${TERMECT_RELEASE_BASE_URL:-}" ]; then
@@ -243,6 +279,7 @@ if [ -z "$bin_path" ]; then
 fi
 
 [ -f "$bin_path" ] || die "no termect binary found after installation step"
+fetch_uninstaller || die "could not download termect-uninstall.sh"
 
 mkdir -p "$INSTALL_DIR" || die "cannot create install directory: $INSTALL_DIR"
 dest="$INSTALL_DIR/termect"
@@ -255,6 +292,21 @@ chmod 755 "$tmp_dest" || {
 mv -f "$tmp_dest" "$dest" || {
     rm -f "$tmp_dest"
     die "cannot install termect to $dest"
+}
+
+uninstaller_dest="$INSTALL_DIR/termect-uninstall.sh"
+tmp_uninstaller="$INSTALL_DIR/.termect-uninstall.$$.tmp"
+cp "$tmpdir/termect-uninstall.sh" "$tmp_uninstaller" || {
+    rm -f "$tmp_uninstaller"
+    die "cannot copy termect-uninstall.sh to $INSTALL_DIR"
+}
+chmod 755 "$tmp_uninstaller" || {
+    rm -f "$tmp_uninstaller"
+    die "cannot make termect-uninstall.sh executable"
+}
+mv -f "$tmp_uninstaller" "$uninstaller_dest" || {
+    rm -f "$tmp_uninstaller"
+    die "cannot install termect-uninstall.sh to $uninstaller_dest"
 }
 
 if version_out=$("$dest" --version 2>/dev/null </dev/null); then
@@ -272,5 +324,6 @@ case ":${PATH:-}:" in
         ;;
 esac
 
+log "Uninstaller copied to $uninstaller_dest"
 log "Run 'termect' to start."
-log "To uninstall later: curl -fsSL $SITE_URL/termect-uninstall.sh | sh"
+log "To uninstall later, run: $uninstaller_dest"

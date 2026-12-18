@@ -1,25 +1,21 @@
 #!/bin/sh
 # Termect uninstaller for Linux, macOS and WSL.
 #
-#   curl -fsSL https://termect.arifcse21.com/termect-uninstall.sh | sh
+# install.sh copies this script next to the termect binary. Run it locally:
+#   ~/.local/bin/termect-uninstall.sh
+# or, when installed as root:
+#   /usr/local/bin/termect-uninstall.sh
 #
-# By default this removes the `termect` binary and keeps your configuration,
-# sessions, vault, logs and caches. Set TERMECT_PURGE=1 to remove those too.
+# By default this removes the termect binary and this uninstaller script while
+# keeping your configuration, sessions, vault, logs and caches. Set
+# TERMECT_PURGE=1 to remove those too.
 #
 # Environment overrides:
-#   TERMECT_INSTALL_DIR        directory containing the installed `termect`
-#   TERMECT_SITE_URL           site hosting termect-uninstall.sh (default:
-#                              https://termect.arifcse21.com)
-#   TERMECT_UNINSTALL_SCRIPT_URL
-#                              exact URL used when delegating from Windows to WSL
+#   TERMECT_INSTALL_DIR        custom install directory
 #   TERMECT_PURGE=1            also remove user config, data and cache
 #   TERMECT_NO_WSL=1           do not auto-delegate from Git Bash to WSL
 #   TERMECT_WSL_DISTRO         specific WSL distribution to use
 set -eu
-
-SITE_URL="${TERMECT_SITE_URL:-https://termect.arifcse21.com}"
-SITE_URL="${SITE_URL%/}"
-SCRIPT_URL="${TERMECT_UNINSTALL_SCRIPT_URL:-$SITE_URL/termect-uninstall.sh}"
 
 log() {
     printf 'termect-uninstall: %s\n' "$*" >&2
@@ -43,23 +39,24 @@ raw_os=$(uname -s 2>/dev/null || printf unknown)
 case "$raw_os" in
     MINGW*|MSYS*|CYGWIN*)
         if [ "${TERMECT_NO_WSL:-0}" != "1" ] && have wsl.exe; then
-            log "Windows detected; uninstalling Termect inside WSL..."
-            wsl_purge=""
+            log "Windows detected; running Termect uninstaller inside WSL..."
+            wsl_script='uninstaller="$HOME/.local/bin/termect-uninstall.sh"; if [ ! -x "$uninstaller" ]; then uninstaller="/usr/local/bin/termect-uninstall.sh"; fi; if [ ! -x "$uninstaller" ]; then echo "termect-uninstall: installed uninstaller not found in WSL (looked in ~/.local/bin and /usr/local/bin)" >&2; exit 1; fi; '
             if [ "${TERMECT_PURGE:-0}" = "1" ]; then
-                wsl_purge="TERMECT_PURGE=1 "
+                wsl_script="${wsl_script}TERMECT_PURGE=1 "
             fi
+            wsl_script="${wsl_script}\"\$uninstaller\""
             if [ -n "${TERMECT_WSL_DISTRO:-}" ]; then
-                if wsl.exe -d "$TERMECT_WSL_DISTRO" sh -c "curl -fsSL '$SCRIPT_URL' | ${wsl_purge}sh" </dev/null; then
+                if wsl.exe -d "$TERMECT_WSL_DISTRO" sh -c "$wsl_script" </dev/null; then
                     exit 0
                 fi
             else
-                if wsl.exe sh -c "curl -fsSL '$SCRIPT_URL' | ${wsl_purge}sh" </dev/null; then
+                if wsl.exe sh -c "$wsl_script" </dev/null; then
                     exit 0
                 fi
             fi
-            die "WSL uninstall failed. Make sure a WSL distribution is installed and curl is available inside it."
+            die "WSL uninstall failed. Run the installed uninstaller inside WSL directly."
         fi
-        die "native Windows is not supported (Termect runs via WSL). Inside WSL run: curl -fsSL $SCRIPT_URL | sh"
+        die "native Windows is not supported (Termect runs via WSL). Run the installed termect-uninstall.sh inside WSL."
         ;;
     Linux*|Darwin)
         ;;
@@ -68,43 +65,80 @@ case "$raw_os" in
         ;;
 esac
 
+install_dir=""
 target=""
 
 if [ -n "${TERMECT_INSTALL_DIR:-}" ]; then
-    candidate="${TERMECT_INSTALL_DIR%/}/termect"
+    install_dir="${TERMECT_INSTALL_DIR%/}"
+    candidate="$install_dir/termect"
     if [ -e "$candidate" ] || [ -L "$candidate" ]; then
         target="$candidate"
     fi
 else
-    found=$(command -v termect 2>/dev/null || true)
-    if [ -n "$found" ] && { [ -e "$found" ] || [ -L "$found" ]; }; then
-        target="$found"
-    else
-        if [ -n "${HOME:-}" ]; then
-            candidate="$HOME/.local/bin/termect"
-            if [ -e "$candidate" ] || [ -L "$candidate" ]; then
-                target="$candidate"
+    case "${0##*/}" in
+        termect-uninstall.sh)
+            script_dir=$(cd "$(dirname "$0")" 2>/dev/null && pwd || true)
+            if [ -n "$script_dir" ] && { [ -e "$script_dir/termect" ] || [ -L "$script_dir/termect" ]; }; then
+                target="$script_dir/termect"
+                install_dir="$script_dir"
             fi
+            ;;
+    esac
+
+    if [ -z "$target" ]; then
+        found=$(command -v termect 2>/dev/null || true)
+        if [ -n "$found" ] && { [ -e "$found" ] || [ -L "$found" ]; }; then
+            target="$found"
+            install_dir=$(dirname "$target")
         fi
-        if [ -z "$target" ]; then
-            candidate="/usr/local/bin/termect"
-            if [ -e "$candidate" ] || [ -L "$candidate" ]; then
-                target="$candidate"
-            fi
+    fi
+
+    if [ -z "$target" ] && [ -n "${HOME:-}" ]; then
+        candidate="$HOME/.local/bin/termect"
+        if [ -e "$candidate" ] || [ -L "$candidate" ]; then
+            target="$candidate"
+            install_dir="$HOME/.local/bin"
+        fi
+    fi
+
+    if [ -z "$target" ]; then
+        candidate="/usr/local/bin/termect"
+        if [ -e "$candidate" ] || [ -L "$candidate" ]; then
+            target="$candidate"
+            install_dir="/usr/local/bin"
         fi
     fi
 fi
 
+helper=""
+if [ -n "$install_dir" ]; then
+    helper="${install_dir%/}/termect-uninstall.sh"
+elif [ -n "${HOME:-}" ] && { [ -e "$HOME/.local/bin/termect-uninstall.sh" ] || [ -L "$HOME/.local/bin/termect-uninstall.sh" ]; }; then
+    helper="$HOME/.local/bin/termect-uninstall.sh"
+elif [ -e "/usr/local/bin/termect-uninstall.sh" ] || [ -L "/usr/local/bin/termect-uninstall.sh" ]; then
+    helper="/usr/local/bin/termect-uninstall.sh"
+fi
+
 removed=0
 
+remove_file() {
+    path="$1"
+    if [ -n "$path" ] && { [ -e "$path" ] || [ -L "$path" ]; }; then
+        rm -f "$path" || die "cannot remove $path (try running with appropriate permissions or set TERMECT_INSTALL_DIR)"
+        log "Removed $path"
+        removed=1
+    fi
+}
+
+if [ -n "$helper" ]; then
+    remove_file "$helper"
+fi
 if [ -n "$target" ]; then
-    rm -f "$target" || die "cannot remove $target (try running with appropriate permissions or set TERMECT_INSTALL_DIR)"
-    log "Removed $target"
-    removed=1
+    remove_file "$target"
 fi
 
 if [ "$removed" = "0" ]; then
-    log "Termect binary was not found (already uninstalled)."
+    log "Termect was not found (already uninstalled)."
 else
     log "Termect was uninstalled."
 fi
@@ -146,5 +180,5 @@ if [ "${TERMECT_PURGE:-0}" = "1" ]; then
     fi
 else
     log "User data was preserved (config, sessions, vault, logs, caches)."
-    log "Re-run with TERMECT_PURGE=1 to remove it too."
+    log "Use TERMECT_PURGE=1 when running the uninstaller to remove it too."
 fi

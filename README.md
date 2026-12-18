@@ -111,22 +111,23 @@ asks for the RDP password in an in-app prompt before launching.
 ### One-line installer (Linux, macOS, WSL)
 
 ```sh
-curl -fsSL https://termect.arifcse21.com/install.sh | sh
+curl -fsSL https://termect.arifcse21.com/install | sh
 ```
 
 The script detects your OS and architecture (`x86_64` / `aarch64` Linux glibc or
 musl, and `x86_64` / `aarch64` macOS), downloads the matching
 `termect-<target>.tar.gz` from `https://termect.arifcse21.com/releases/latest/` (falling
 back to GitHub Releases), verifies `SHA256SUMS` when present, and installs
-`termect` to `~/.local/bin` (or `/usr/local/bin` when run as root). It installs
-prebuilt binaries only — Rust/Cargo is not needed. If no prebuilt archive is
-available for your platform, the installer exits with an error.
+`termect` plus `termect-uninstall.sh` to `~/.local/bin` (or `/usr/local/bin`
+when run as root). It installs prebuilt binaries only — Rust/Cargo is not needed.
+If no prebuilt archive is available for your platform, the installer exits with
+an error. `/install.sh` is also accepted as an alias for `/install`.
 
 **Windows:** Termect currently needs Unix PTYs, so native Windows is not
 supported. Install and run it inside [WSL](https://learn.microsoft.com/windows/wsl/):
 
 ```sh
-wsl sh -c "curl -fsSL https://termect.arifcse21.com/install.sh | sh"
+wsl sh -c "curl -fsSL https://termect.arifcse21.com/install | sh"
 ```
 
 From Git Bash / MSYS2 / Cygwin, the installer automatically delegates to
@@ -139,29 +140,36 @@ Installer environment overrides:
 | --- | --- |
 | `TERMECT_VERSION` | `latest` (default) or a release tag such as `v0.1.0` |
 | `TERMECT_INSTALL_DIR` | install directory (default: `~/.local/bin`, or `/usr/local/bin` as root) |
-| `TERMECT_SITE_URL` | site hosting `install.sh` and releases (default: `https://termect.arifcse21.com`) |
-| `TERMECT_RELEASE_BASE_URL` | exact base URL containing `termect-<target>.tar.gz` and `SHA256SUMS` |
+| `TERMECT_SITE_URL` | site hosting `/install` and releases (default: `https://termect.arifcse21.com`) |
+| `TERMECT_RELEASE_BASE_URL` | exact base URL containing `termect-<target>.tar.gz`, `termect-uninstall.sh` and `SHA256SUMS` |
+| `TERMECT_INSTALL_SCRIPT_URL` | installer URL used when delegating from Git Bash to WSL (default: `$TERMECT_SITE_URL/install`) |
 | `TERMECT_REQUIRE_CHECKSUM=1` | fail if `SHA256SUMS` is missing |
 | `TERMECT_NO_WSL=1` | do not auto-delegate from Git Bash to WSL |
 | `TERMECT_WSL_DISTRO` | specific WSL distribution to install into |
 
 ### Uninstall
 
-```sh
-curl -fsSL https://termect.arifcse21.com/termect-uninstall.sh | sh
-```
-
-The uninstaller removes the installed `termect` binary and leaves your
-configuration, sessions, vault, logs and caches untouched. To remove those as
-well:
+The installer copies `termect-uninstall.sh` next to the `termect` binary. Run
+that local script:
 
 ```sh
-curl -fsSL https://termect.arifcse21.com/termect-uninstall.sh | TERMECT_PURGE=1 sh
+~/.local/bin/termect-uninstall.sh
 ```
 
-If Termect was installed into a custom directory, pass the same
-`TERMECT_INSTALL_DIR`. On Windows, run the command inside WSL; from Git Bash the
-script delegates to `wsl.exe` automatically.
+When installed as root, run `/usr/local/bin/termect-uninstall.sh`. The
+uninstaller removes both the installed `termect` binary and the copied
+`termect-uninstall.sh` script, and leaves your configuration, sessions, vault,
+logs and caches untouched. To remove those as well:
+
+```sh
+TERMECT_PURGE=1 ~/.local/bin/termect-uninstall.sh
+```
+
+If Termect was installed into a custom directory, run
+`$TERMECT_INSTALL_DIR/termect-uninstall.sh` (or pass the same
+`TERMECT_INSTALL_DIR`). On Windows, run the installed uninstaller inside WSL;
+the script is never fetched and executed via curl. From Git Bash, the local
+uninstaller delegates to the installed copy inside WSL automatically.
 
 ### From source
 
@@ -370,25 +378,31 @@ cargo build --release
 
 Pushing a tag such as `v0.1.0` runs `.github/workflows/release.yml`, which builds
 all supported targets, packages `termect-<target>.tar.gz`, generates
-`SHA256SUMS`, and publishes a GitHub Release with the archives and installer
-scripts attached.
+`SHA256SUMS`, and publishes a GitHub Release with the archives, `install.sh`
+and `termect-uninstall.sh` attached.
 
 ```sh
 git tag v0.1.0
 git push origin v0.1.0
 ```
 
-To mirror a release on the domain, serve `install.sh` and
-`termect-uninstall.sh` at:
+To mirror a release on the domain, serve `install.sh` at:
 
-- `https://termect.arifcse21.com/install.sh`
-- `https://termect.arifcse21.com/termect-uninstall.sh`
+- `https://termect.arifcse21.com/install` (canonical)
+- `https://termect.arifcse21.com/install.sh` (alias)
 
-Place release archives plus checksums at:
+Place release archives, `termect-uninstall.sh` and checksums at:
 
 - `https://termect.arifcse21.com/releases/latest/termect-<target>.tar.gz`
+- `https://termect.arifcse21.com/releases/latest/termect-uninstall.sh`
 - `https://termect.arifcse21.com/releases/latest/SHA256SUMS`
 - versioned: `https://termect.arifcse21.com/releases/v<version>/...`
+
+Do not expose a standalone `/termect-uninstall.sh` or `/uninstall` route.
+Instead, the installer downloads the release's `termect-uninstall.sh` and
+copies it locally next to the `termect` binary so users uninstall with that
+local script. See [CLOUDFLARE.md](CLOUDFLARE.md) for the Cloudflare subdomain
+and Worker setup.
 
 Each archive must contain an executable named `termect`. Supported target names
 are `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`,
