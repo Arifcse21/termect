@@ -90,7 +90,9 @@ External programs used when the matching session kind is opened: `telnet`,
 GUI client on `$DISPLAY`.
 When an RDP session has a vault-stored password (Auth = password), Termect unlocks the
 vault and feeds it to FreeRDP through stdin (`/from-stdin`, never argv); otherwise it
-asks for the RDP password in an in-app prompt before launching.
+asks for the RDP password in an in-app prompt before launching. Leaving the RDP
+Username blank is allowed — FreeRDP still opens the remote login UI instead of
+prompting for a username on Termect's hidden terminal stdin.
 
 ## Requirements
 

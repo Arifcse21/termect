@@ -44,10 +44,12 @@ fn rdp_clients(
     user: &str,
     password: bool,
 ) -> Vec<(String, Vec<String>)> {
+    let user = user.trim();
     let mut args = vec![format!("/v:{host}:{port}")];
-    if !user.trim().is_empty() {
-        args.push(format!("/u:{}", user.trim()));
-    }
+    // Always pass /u:, even when empty: otherwise FreeRDP prompts for a
+    // Username on the controlling terminal and exits immediately because
+    // Termect redirects the child's stdin/stderr.
+    args.push(format!("/u:{user}"));
     args.push("/cert:ignore".into());
     if password {
         // FreeRDP 3 otherwise tries to read the password from a TTY and
@@ -1282,6 +1284,14 @@ mod tests {
         }
         let domain_user = &rdp_clients("host", 3389, "LAB\\alice", true)[0].1;
         assert!(domain_user.iter().any(|a| a == "/from-stdin"));
+        assert!(domain_user.iter().any(|a| a == "/u:LAB\\alice"));
         assert!(!domain_user.iter().any(|a| a == "/d:"));
+
+        // An empty username must still be supplied as /u: so FreeRDP does
+        // not try to prompt for it on the hidden terminal.
+        let empty_user = &rdp_clients("host", 3389, "  ", true)[0].1;
+        assert!(empty_user.iter().any(|a| a == "/u:"));
+        assert!(empty_user.iter().any(|a| a == "/d:"));
+        assert!(empty_user.iter().any(|a| a == "/from-stdin"));
     }
 }
