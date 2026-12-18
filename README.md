@@ -368,7 +368,18 @@ cargo build --release
 
 ### Hosting releases for the installer
 
-Serve `install.sh` and `termect-uninstall.sh` at:
+Pushing a tag such as `v0.1.0` runs `.github/workflows/release.yml`, which builds
+all supported targets, packages `termect-<target>.tar.gz`, generates
+`SHA256SUMS`, and publishes a GitHub Release with the archives and installer
+scripts attached.
+
+```sh
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+To mirror a release on the domain, serve `install.sh` and
+`termect-uninstall.sh` at:
 
 - `https://termect.arifcse21.com/install.sh`
 - `https://termect.arifcse21.com/termect-uninstall.sh`
