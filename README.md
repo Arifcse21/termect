@@ -384,6 +384,26 @@ cargo test
 cargo build --release
 ```
 
+### Testing S3 against a local container
+
+Termect's live S3 test is ignored by default. Start an S3-compatible server such
+as S3Mock, then run the test with its endpoint and credentials:
+
+```sh
+docker run -d --name termect-s3mock -p 127.0.0.1:9090:9090 adobe/s3mock:latest
+
+TERMECT_TEST_S3_ENDPOINT=http://127.0.0.1:9090 \
+TERMECT_TEST_S3_ACCESS_KEY=termecttest \
+TERMECT_TEST_S3_SECRET_KEY=termecttestsecret \
+TERMECT_TEST_S3_REGION=us-east-1 \
+cargo test real_s3_browser_and_transfer_roundtrip -- --ignored --nocapture
+```
+
+The test creates a temporary bucket, then exercises bucket/prefix listing,
+file and recursive folder upload/download, object deletion, recursive prefix
+deletion, and the guard against deleting whole buckets. Set
+`TERMECT_TEST_S3_AWS` if the AWS CLI is not named `aws` on `PATH`.
+
 ### Hosting releases for the installer
 
 Pushing a tag such as `v0.1.0` runs `.github/workflows/release.yml`, which builds

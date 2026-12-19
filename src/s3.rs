@@ -973,4 +973,200 @@ esac
         assert_eq!(names, vec!["logs", "a.txt"]);
         let _ = fs::remove_dir_all(&dir);
     }
+
+    fn real_s3_spec() -> S3Spec {
+        let endpoint = std::env::var("TERMECT_TEST_S3_ENDPOINT")
+            .expect("set TERMECT_TEST_S3_ENDPOINT (for example http://127.0.0.1:9090)");
+        let access_key = std::env::var("TERMECT_TEST_S3_ACCESS_KEY")
+            .unwrap_or_else(|_| "termecttest".into());
+        let secret_key = std::env::var("TERMECT_TEST_S3_SECRET_KEY")
+            .unwrap_or_else(|_| "termecttestsecret".into());
+        let region = std::env::var("TERMECT_TEST_S3_REGION")
+            .unwrap_or_else(|_| "us-east-1".into());
+        let aws_exe = std::env::var("TERMECT_TEST_S3_AWS").unwrap_or_else(|_| "aws".into());
+        S3Spec {
+            aws_exe,
+            endpoint,
+            region,
+            profile: String::new(),
+            access_key,
+            secret_key: Some(Zeroizing::new(secret_key)),
+        }
+    }
+
+    #[test]
+    #[ignore = "requires TERMECT_TEST_S3_ENDPOINT (local S3-compatible server) and aws CLI"]
+    fn real_s3_browser_and_transfer_roundtrip() {
+        let spec = real_s3_spec();
+        let bucket = format!("termect-it-{}", util::random_id());
+        let create_args = {
+            let mut args = global_args(&spec);
+            args.extend([
+                "s3api".into(),
+                "create-bucket".into(),
+                "--bucket".into(),
+                bucket.clone(),
+            ]);
+            args
+        };
+        let create = cli_command(&spec, &create_args)
+            .output()
+            .expect("run aws s3api create-bucket");
+        assert!(
+            create.status.success(),
+            "create-bucket failed: {}",
+            String::from_utf8_lossy(&create.stderr)
+        );
+
+        let (cwd, buckets) = list_path(&spec, "").unwrap();
+        assert_eq!(cwd, "");
+        let listed = buckets.iter().find(|e| e.name == bucket);
+        assert!(listed.is_some(), "bucket {bucket} missing from {buckets:?}");
+        assert!(listed.unwrap().is_dir);
+
+        let (cwd, entries) = list_path(&spec, &bucket).unwrap();
+        assert_eq!(cwd, bucket);
+        assert!(entries.is_empty(), "new bucket should be empty: {entries:?}");
+
+        let dir = std::env::temp_dir().join(format!("termect-s3-live-{}", util::random_id()));
+        let local_dir = dir.join("local");
+        let downloads = dir.join("downloads");
+        fs::create_dir_all(local_dir.join("input").join("sub")).unwrap();
+        fs::create_dir_all(&downloads).unwrap();
+        let single_bytes = b"single upload payload\n".to_vec();
+        let alpha_bytes = b"alpha contents\n".to_vec();
+        let beta_bytes: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
+        let single = local_dir.join("single file.txt");
+        fs::write(&single, &single_bytes).unwrap();
+        fs::write(local_dir.join("input").join("alpha.txt"), &alpha_bytes).unwrap();
+        fs::write(local_dir.join("input").join("sub").join("beta.bin"), &beta_bytes).unwrap();
+
+        let run = format!("run-{}", util::random_id());
+        let base = format!("{bucket}/{run}");
+        let single_dir = format!("{base}/single-dir");
+        let folder_parent = format!("{base}/folder-parent");
+        let folder_path = format!("{folder_parent}/input");
+
+        let mut updates = Vec::new();
+        let outcome = transfer_worker(
+            &spec,
+            S3TransferRequest::Upload {
+                local_path: single.display().to_string(),
+                remote_dir: single_dir.clone(),
+            },
+            &AtomicBool::new(false),
+            &mut |p| updates.push(p),
+        )
+        .unwrap();
+        assert!(matches!(outcome, TransferOutcome::Completed));
+        assert_eq!(updates.last().unwrap().percent(), 100);
+        assert_eq!(
+            updates.last().unwrap().bytes_done,
+            single_bytes.len() as u64
+        );
+
+        let outcome = transfer_worker(
+            &spec,
+            S3TransferRequest::Upload {
+                local_path: local_dir.join("input").display().to_string(),
+                remote_dir: folder_parent.clone(),
+            },
+            &AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .unwrap();
+        assert!(matches!(outcome, TransferOutcome::Completed));
+
+        let (_, entries) = list_path(&spec, &base).unwrap();
+        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, vec!["folder-parent", "single-dir"]);
+
+        let (_, entries) = list_path(&spec, &single_dir).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, "single file.txt");
+        assert!(!entries[0].is_dir);
+        assert_eq!(entries[0].size, single_bytes.len() as u64);
+
+        let (_, entries) = list_path(&spec, &folder_path).unwrap();
+        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, vec!["sub", "alpha.txt"]);
+        assert!(entries[0].is_dir);
+        assert_eq!(entries[1].size, alpha_bytes.len() as u64);
+
+        let (_, entries) = list_path(&spec, &format!("{folder_path}/sub")).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, "beta.bin");
+        assert_eq!(entries[0].size, beta_bytes.len() as u64);
+
+        // Download a single object with spaces in its name.
+        let outcome = transfer_worker(
+            &spec,
+            S3TransferRequest::Download {
+                remote_path: format!("{single_dir}/single file.txt"),
+                root_name: "single file.txt".into(),
+                size: single_bytes.len() as u64,
+                is_dir: false,
+                dest_dir: downloads.display().to_string(),
+            },
+            &AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .unwrap();
+        assert!(matches!(outcome, TransferOutcome::Completed));
+        assert_eq!(
+            fs::read(downloads.join("single file.txt")).unwrap(),
+            single_bytes
+        );
+
+        // Download a whole prefix recursively.
+        fs::create_dir_all(downloads.join("input")).unwrap();
+        let outcome = transfer_worker(
+            &spec,
+            S3TransferRequest::Download {
+                remote_path: folder_path.clone(),
+                root_name: "input".into(),
+                size: 0,
+                is_dir: true,
+                dest_dir: downloads.display().to_string(),
+            },
+            &AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .unwrap();
+        assert!(matches!(outcome, TransferOutcome::Completed));
+        assert_eq!(
+            fs::read(downloads.join("input").join("alpha.txt")).unwrap(),
+            alpha_bytes
+        );
+        assert_eq!(
+            fs::read(downloads.join("input").join("sub").join("beta.bin")).unwrap(),
+            beta_bytes
+        );
+
+        // Delete one object.
+        delete_entry(&spec, &format!("{single_dir}/single file.txt"), false).unwrap();
+        let (_, entries) = list_path(&spec, &single_dir).unwrap();
+        assert!(entries.is_empty(), "object still listed: {entries:?}");
+
+        // Recursively delete a prefix.
+        delete_entry(&spec, &folder_path, true).unwrap();
+        let (_, entries) = list_path(&spec, &folder_parent).unwrap();
+        assert!(entries.is_empty(), "prefix still listed: {entries:?}");
+
+        // Whole-bucket deletion stays rejected.
+        let err = delete_entry(&spec, &bucket, true).unwrap_err().to_string();
+        assert!(err.contains("whole buckets"), "{err}");
+
+        // Clean up the test prefix and bucket via the backend/CLI.
+        let _ = delete_entry(&spec, &base, true);
+        let mut delete_bucket = global_args(&spec);
+        delete_bucket.extend([
+            "s3api".into(),
+            "delete-bucket".into(),
+            "--bucket".into(),
+            bucket.clone(),
+        ]);
+        let _ = cli_command(&spec, &delete_bucket).output();
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

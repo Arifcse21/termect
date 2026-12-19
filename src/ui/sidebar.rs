@@ -214,6 +214,17 @@ pub fn render(app: &mut App, f: &mut Frame, area: Rect, focused: bool, theme: &T
                 }
                 SidebarRow::Session(id) => {
                     let Some(s) = app.sessions.get(id) else { continue };
+                    let grouped = !s.group.trim().is_empty();
+                    let continues_tree = grouped
+                        && matches!(
+                            model.get(idx + 1),
+                            Some(SidebarRow::Session(next_id))
+                                if app
+                                    .sessions
+                                    .get(next_id)
+                                    .map(|n| n.group == s.group)
+                                    .unwrap_or(false)
+                        );
                     let selected = selected_id.as_deref() == Some(id.as_str());
                     let row_sel_style = Style::default().bg(theme.selection_bg).fg(theme.selection_fg);
                     let full_row_style = if selected {
@@ -222,8 +233,15 @@ pub fn render(app: &mut App, f: &mut Frame, area: Rect, focused: bool, theme: &T
                         Style::default().bg(theme.panel).fg(theme.fg)
                     };
                     let show_marker = list_rect.width >= 10;
+                    let tree_style = if selected {
+                        Style::default()
+                            .bg(theme.selection_bg)
+                            .fg(theme.selection_fg)
+                    } else {
+                        Style::default().bg(theme.panel).fg(theme.dim)
+                    };
 
-                    // Line 0: icon + name
+                    // Line 0: tree branch (grouped sessions only) + icon + name
                     let y0 = row_y;
                     if y0 >= list_rect.y as i32 && y0 < list_rect.bottom() as i32 {
                         let yy = y0 as u16;
@@ -246,6 +264,18 @@ pub fn render(app: &mut App, f: &mut Frame, area: Rect, focused: bool, theme: &T
                             };
                             put(buf, tx, yy, 1, marker, mstyle);
                             tx += 1;
+                        }
+                        if grouped && tx < list_rect.right() {
+                            let branch = if continues_tree { "├── " } else { "└── " };
+                            put(
+                                buf,
+                                tx,
+                                yy,
+                                list_rect.right().saturating_sub(tx).min(4),
+                                branch,
+                                tree_style,
+                            );
+                            tx = tx.saturating_add(4);
                         }
                         let icon = s.kind.icon();
                         let icon_fg = if selected {
@@ -286,7 +316,12 @@ pub fn render(app: &mut App, f: &mut Frame, area: Rect, focused: bool, theme: &T
                         let yy = y1 as u16;
                         let r = Rect::new(list_rect.x, yy, list_rect.width, 1);
                         fill(buf, r, full_row_style);
-                        let indent = if show_marker { 5 } else { 0 };
+                        let branch_x = list_rect.x + if show_marker { 1 } else { 0 };
+                        if grouped && continues_tree && branch_x < list_rect.right() {
+                            put(buf, branch_x, yy, 1, "│", tree_style);
+                        }
+                        let indent = if show_marker { 5 } else { 0 }
+                            + if grouped { 4 } else { 0 };
                         if list_rect.width > indent {
                             let max_w = list_rect.width - indent;
                             let summary = util::truncate(&s.summary(), max_w as usize);
