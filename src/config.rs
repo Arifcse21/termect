@@ -12,6 +12,8 @@ pub struct Config {
     pub mouse: bool,
     pub sidebar: bool,
     pub sidebar_width: u16,
+    /// Sidebar folder names (session groups) currently collapsed.
+    pub collapsed_groups: Vec<String>,
     pub files_panel: bool,
     pub files_width: u16,
     pub leader: String,
@@ -73,6 +75,7 @@ impl Default for Config {
             mouse: true,
             sidebar: true,
             sidebar_width: 30,
+            collapsed_groups: Vec::new(),
             files_panel: false,
             files_width: 44,
             leader: "ctrl+b".into(),

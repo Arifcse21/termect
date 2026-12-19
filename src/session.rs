@@ -418,13 +418,20 @@ impl SessionStore {
         id
     }
 
-    pub fn update(&mut self, s: Session) -> anyhow::Result<()> {
-        if let Some(existing) = self.get_mut(&s.id) {
+    pub fn update(&mut self, mut s: Session) -> anyhow::Result<String> {
+        // Never let a blank id match an existing blank-id entry: that would
+        // overwrite a previously saved session instead of adding a new one.
+        if s.id.is_empty() {
+            s.id = util::random_id();
+        }
+        let id = s.id.clone();
+        if let Some(existing) = self.get_mut(&id) {
             *existing = s;
         } else {
             self.sessions.push(s);
         }
-        self.save()
+        self.save()?;
+        Ok(id)
     }
 
     pub fn remove(&mut self, id: &str) -> anyhow::Result<()> {

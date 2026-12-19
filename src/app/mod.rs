@@ -4,6 +4,7 @@ mod forms;
 mod input;
 mod tunnels;
 
+use std::collections::BTreeSet;
 use std::io::Stdout;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -521,6 +522,8 @@ pub enum Hit {
     Tab(usize),
     TabClose(usize),
     TabNew,
+    SidebarBlank,
+    SidebarGroup(String),
     SidebarSession(String),
     SidebarNew,
     SidebarImport,
@@ -594,6 +597,8 @@ pub struct App {
     pub leader_pending: bool,
 
     pub sidebar_visible: bool,
+    pub collapsed_groups: BTreeSet<String>,
+    pub selected_group: Option<String>,
     pub selected_session: Option<String>,
     pub sidebar_scroll: usize,
     pub sidebar_filter: String,
@@ -630,6 +635,7 @@ impl App {
         let theme = Theme::by_name(&cfg.theme);
         let keymap = Keymap::from_config(&cfg);
         let sessions = SessionStore::load();
+        let collapsed_groups: BTreeSet<String> = cfg.collapsed_groups.iter().cloned().collect();
         let tunnels = TunnelStore::load();
         let snippets = SnippetStore::load();
         let vault = VaultState::detect();
@@ -652,6 +658,8 @@ impl App {
             multi_exec: false,
             leader_pending: false,
             sidebar_visible,
+            collapsed_groups,
+            selected_group: None,
             selected_session: None,
             sidebar_scroll: 0,
             sidebar_filter: String::new(),
@@ -741,49 +749,7 @@ impl App {
     // ---- sidebar helpers (shared with ui) ---------------------------------
 
     pub fn sidebar_model(&self) -> Vec<SidebarRow> {
-        let filter = self.sidebar_filter.trim().to_lowercase();
-        let matches = |s: &Session| -> bool {
-            if filter.is_empty() {
-                return true;
-            }
-            let hay = format!(
-                "{} {} {} {} {}",
-                s.name,
-                s.group,
-                s.host,
-                s.user,
-                s.kind.label()
-            )
-            .to_lowercase();
-            filter.split_whitespace().all(|tok| hay.contains(tok))
-        };
-        let mut rows = Vec::new();
-        let mut groups = self.sessions.groups();
-        groups.sort();
-        for g in &groups {
-            let members: Vec<&Session> = self
-                .sessions
-                .sessions
-                .iter()
-                .filter(|s| &s.group == g && matches(s))
-                .collect();
-            if members.is_empty() {
-                continue;
-            }
-            rows.push(SidebarRow::Group(g.clone()));
-            for s in members {
-                rows.push(SidebarRow::Session(s.id.clone()));
-            }
-        }
-        for s in self
-            .sessions
-            .sessions
-            .iter()
-            .filter(|s| s.group.is_empty() && matches(s))
-        {
-            rows.push(SidebarRow::Session(s.id.clone()));
-        }
-        rows
+        sidebar_rows_for(&self.sessions, &self.collapsed_groups, &self.sidebar_filter)
     }
 
     pub fn sidebar_session_ids(&self) -> Vec<String> {
@@ -797,14 +763,47 @@ impl App {
     }
 
     pub fn ensure_sidebar_selection(&mut self) {
-        let ids = self.sidebar_session_ids();
-        let still_valid = self
+        let rows = self.sidebar_model();
+        let group_valid = self
+            .selected_group
+            .as_ref()
+            .map(|g| rows.iter().any(|r| matches!(r, SidebarRow::Group(name) if name == g)))
+            .unwrap_or(false);
+        let session_valid = self
             .selected_session
             .as_ref()
-            .map(|id| ids.contains(id))
+            .map(|id| rows.iter().any(|r| matches!(r, SidebarRow::Session(sid) if sid == id)))
             .unwrap_or(false);
-        if !still_valid {
-            self.selected_session = ids.first().cloned();
+        if group_valid {
+            self.selected_session = None;
+            return;
+        }
+        if session_valid {
+            self.selected_group = None;
+            return;
+        }
+        self.selected_group = None;
+        self.selected_session = None;
+        // Prefer the first visible session (same as before); if every folder
+        // is collapsed, select the first folder so keyboard navigation works.
+        for row in &rows {
+            if let SidebarRow::Session(id) = row {
+                self.selected_session = Some(id.clone());
+                return;
+            }
+        }
+        if let Some(SidebarRow::Group(group)) = rows.first() {
+            self.selected_group = Some(group.clone());
+        }
+    }
+
+    pub fn selected_sidebar_row(&self) -> Option<SidebarRow> {
+        if let Some(group) = &self.selected_group {
+            Some(SidebarRow::Group(group.clone()))
+        } else {
+            self.selected_session
+                .as_ref()
+                .map(|id| SidebarRow::Session(id.clone()))
         }
     }
 
@@ -815,10 +814,41 @@ impl App {
     }
 
     pub fn select_session_by_id(&mut self, id: &str) {
-        if self.sessions.get(id).is_some() {
+        if let Some(group) = self.sessions.get(id).map(|s| s.group.clone()) {
+            if !group.is_empty() {
+                self.collapsed_groups.remove(&group);
+            }
+            self.selected_group = None;
             self.selected_session = Some(id.to_string());
             self.ensure_sidebar_visible();
         }
+    }
+
+    pub fn select_group(&mut self, group: &str) {
+        if self.sessions.sessions.iter().any(|s| s.group == group) {
+            self.selected_group = Some(group.to_string());
+            self.selected_session = None;
+            self.ensure_sidebar_visible();
+        }
+    }
+
+    pub fn toggle_group(&mut self, group: &str) {
+        if self.collapsed_groups.remove(group) {
+            // Folder expanded; keep the selected folder or session.
+        } else {
+            self.collapsed_groups.insert(group.to_string());
+            let selected_inside = self
+                .selected_session
+                .as_ref()
+                .and_then(|id| self.sessions.get(id))
+                .map(|s| s.group == group)
+                .unwrap_or(false);
+            if selected_inside {
+                self.selected_group = Some(group.to_string());
+                self.selected_session = None;
+            }
+        }
+        self.ensure_sidebar_selection();
     }
 
     /// Adjust sidebar_scroll so the selected session is inside the visible window.
@@ -1067,6 +1097,7 @@ pub fn run(initial_cwd: Option<String>, initial_ssh: Option<String>) -> Result<(
     app.cfg.sidebar = app.sidebar_visible;
     app.cfg.files_panel = app.files_open;
     app.cfg.theme = app.theme.name.to_string();
+    app.cfg.collapsed_groups = app.collapsed_groups.iter().cloned().collect();
     let _ = app.cfg.save();
     result
 }
@@ -1100,4 +1131,118 @@ fn event_loop(
         }
     }
     Ok(())
+}
+
+fn sidebar_rows_for(
+    sessions: &SessionStore,
+    collapsed_groups: &BTreeSet<String>,
+    filter: &str,
+) -> Vec<SidebarRow> {
+    let filter = filter.trim().to_lowercase();
+    let filtering = !filter.is_empty();
+    let matches = |s: &Session| -> bool {
+        if !filtering {
+            return true;
+        }
+        let hay = format!(
+            "{} {} {} {} {}",
+            s.name,
+            s.group,
+            s.host,
+            s.user,
+            s.kind.label()
+        )
+        .to_lowercase();
+        filter.split_whitespace().all(|tok| hay.contains(tok))
+    };
+    let mut rows = Vec::new();
+    let mut groups = sessions.groups();
+    groups.sort();
+    for group in &groups {
+        let members: Vec<&Session> = sessions
+            .sessions
+            .iter()
+            .filter(|s| &s.group == group && matches(s))
+            .collect();
+        if members.is_empty() {
+            continue;
+        }
+        rows.push(SidebarRow::Group(group.clone()));
+        // While searching, always reveal matches even if the folder was collapsed.
+        if filtering || !collapsed_groups.contains(group) {
+            for s in members {
+                rows.push(SidebarRow::Session(s.id.clone()));
+            }
+        }
+    }
+    for s in sessions
+        .sessions
+        .iter()
+        .filter(|s| s.group.is_empty() && matches(s))
+    {
+        rows.push(SidebarRow::Session(s.id.clone()));
+    }
+    rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::SessionKind;
+
+    fn session(id: &str, name: &str, group: &str) -> Session {
+        Session {
+            id: id.into(),
+            name: name.into(),
+            group: group.into(),
+            kind: SessionKind::Local,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn sidebar_folders_collapse_expand_and_filter() {
+        let store = SessionStore {
+            sessions: vec![
+                session("a", "alpha", "Lab"),
+                session("b", "beta", "Lab"),
+                session("c", "gamma", "Prod"),
+                session("u", "solo", ""),
+            ],
+            path: PathBuf::new(),
+        };
+        let empty = BTreeSet::new();
+        assert_eq!(
+            sidebar_rows_for(&store, &empty, ""),
+            vec![
+                SidebarRow::Group("Lab".into()),
+                SidebarRow::Session("a".into()),
+                SidebarRow::Session("b".into()),
+                SidebarRow::Group("Prod".into()),
+                SidebarRow::Session("c".into()),
+                SidebarRow::Session("u".into()),
+            ]
+        );
+
+        let mut collapsed = BTreeSet::new();
+        collapsed.insert("Lab".into());
+        assert_eq!(
+            sidebar_rows_for(&store, &collapsed, ""),
+            vec![
+                SidebarRow::Group("Lab".into()),
+                SidebarRow::Group("Prod".into()),
+                SidebarRow::Session("c".into()),
+                SidebarRow::Session("u".into()),
+            ]
+        );
+
+        // Filtering reveals matching members of a collapsed folder.
+        assert_eq!(
+            sidebar_rows_for(&store, &collapsed, "beta"),
+            vec![
+                SidebarRow::Group("Lab".into()),
+                SidebarRow::Session("b".into()),
+            ]
+        );
+    }
 }

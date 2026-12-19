@@ -297,6 +297,7 @@ impl App {
                     self.error_box("Cannot delete session", e.to_string());
                     return;
                 }
+                self.selected_group = None;
                 self.selected_session = None;
                 self.ensure_sidebar_selection();
                 self.toast_info(format!("Deleted session ‘{name}’"));
@@ -399,6 +400,10 @@ impl App {
     }
 
     pub fn open_selected_session(&mut self) {
+        if let Some(group) = self.selected_group.clone() {
+            self.toggle_group(&group);
+            return;
+        }
         let Some(session) = self.selected_session().cloned() else {
             self.toast_err("No session selected — press n in the sidebar to create one");
             return;
@@ -903,26 +908,64 @@ impl App {
     }
 
     pub fn sidebar_move(&mut self, delta: i32) {
-        let ids = self.sidebar_session_ids();
-        if ids.is_empty() {
+        let rows = self.sidebar_model();
+        if rows.is_empty() {
+            self.selected_group = None;
             self.selected_session = None;
             return;
         }
-        let cur = self
-            .selected_session
+        let current = self.selected_sidebar_row();
+        let cur = current
             .as_ref()
-            .and_then(|id| ids.iter().position(|x| x == id));
+            .and_then(|row| rows.iter().position(|x| x == row));
         let next = match cur {
-            Some(i) => ((i as i32 + delta).rem_euclid(ids.len() as i32)) as usize,
+            Some(i) => ((i as i32 + delta).rem_euclid(rows.len() as i32)) as usize,
             None => {
                 if delta >= 0 {
                     0
                 } else {
-                    ids.len() - 1
+                    rows.len() - 1
                 }
             }
         };
-        self.selected_session = Some(ids[next].clone());
+        match &rows[next] {
+            SidebarRow::Group(group) => {
+                self.selected_group = Some(group.clone());
+                self.selected_session = None;
+            }
+            SidebarRow::Session(id) => {
+                self.selected_group = None;
+                self.selected_session = Some(id.clone());
+            }
+        }
+    }
+
+    /// Left arrow: collapse the selected folder, or the selected session's folder.
+    pub fn sidebar_collapse(&mut self) {
+        if let Some(group) = self.selected_group.clone() {
+            self.collapsed_groups.insert(group);
+            return;
+        }
+        if let Some(id) = self.selected_session.clone() {
+            if let Some(group) = self.sessions.get(&id).map(|s| s.group.clone()) {
+                if !group.is_empty() {
+                    self.collapsed_groups.insert(group.clone());
+                    self.selected_group = Some(group);
+                    self.selected_session = None;
+                }
+            }
+        }
+    }
+
+    /// Right arrow: expand the selected folder, or open the selected session.
+    pub fn sidebar_expand(&mut self) {
+        if let Some(group) = self.selected_group.clone() {
+            self.collapsed_groups.remove(&group);
+            return;
+        }
+        if self.selected_session.is_some() {
+            self.open_selected_session();
+        }
     }
 
     pub fn import_ssh_config(&mut self) {
@@ -1188,7 +1231,7 @@ impl App {
         };
         match p {
             Pending::SaveSession {
-                session,
+                mut session,
                 password,
                 open,
             } => {
@@ -1198,11 +1241,15 @@ impl App {
                         return;
                     }
                 }
-                if let Err(e) = self.sessions.update(session.clone()) {
-                    self.error_box("Cannot save session", e.to_string());
-                    return;
-                }
-                self.select_session_by_id(&session.id);
+                let session_id = match self.sessions.update(session.clone()) {
+                    Ok(id) => id,
+                    Err(e) => {
+                        self.error_box("Cannot save session", e.to_string());
+                        return;
+                    }
+                };
+                session.id = session_id.clone();
+                self.select_session_by_id(&session_id);
                 self.modal = Modal::None;
                 let name = session.display_name();
                 self.toast_info(format!("Session ‘{name}’ saved"));

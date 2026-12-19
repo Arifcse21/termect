@@ -165,7 +165,7 @@ fn session_field_defs(cache: &SessionFormCache) -> Vec<(SessionKey, Field)> {
         ),
         (
             SessionKey::Group,
-            Field::text("Group", cache.get(SessionKey::Group), "optional folder"),
+            Field::text("Group", cache.get(SessionKey::Group), "folder (existing or new)"),
         ),
         (
             SessionKey::Kind,
@@ -429,9 +429,25 @@ impl App {
     // ---- openers -----------------------------------------------------------
 
     pub fn open_session_form(&mut self, existing: Option<&Session>) {
+        // New sessions default into the selected folder (or the folder of the
+        // selected session), so "New" inside a folder adds to that folder.
+        let default_group = if existing.is_none() {
+            self.selected_group
+                .clone()
+                .or_else(|| {
+                    self.selected_session
+                        .as_ref()
+                        .and_then(|id| self.sessions.get(id))
+                        .map(|s| s.group.clone())
+                })
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
         let s = existing.cloned().unwrap_or_else(|| Session {
             kind: SessionKind::Ssh,
             port: 22,
+            group: default_group,
             compression: true,
             keepalive: 30,
             ..Default::default()
@@ -625,7 +641,8 @@ impl App {
                         return Ok(());
                     }
                 }
-                self.sessions
+                let session_id = self
+                    .sessions
                     .update(session.clone())
                     .map_err(|e| format!("Cannot save session: {e}"))?;
                 let msg = if existing.is_some() {
@@ -633,7 +650,7 @@ impl App {
                 } else {
                     format!("Session ‘{}’ saved", session.display_name())
                 };
-                self.select_session_by_id(&session.id);
+                self.select_session_by_id(&session_id);
                 self.modal = Modal::None;
                 self.toast_info(msg);
                 Ok(())
@@ -992,7 +1009,7 @@ pub mod forms_helpers {
 
         let mut s = existing.cloned().unwrap_or_default();
         if existing.is_none() {
-            s.id = String::new();
+            s.id = util::random_id();
         }
         s.name = name;
         s.group = group;
@@ -1096,7 +1113,7 @@ pub mod forms_helpers {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::session::SessionStore;
+    use crate::session::{SessionFile, SessionStore};
 
     fn empty_store() -> SessionStore {
         SessionStore {
@@ -1461,6 +1478,74 @@ mod tests {
         assert_eq!(parsed.user, "");
         assert_eq!(parsed.key_path, "");
         assert_eq!(parsed.s3_endpoint, "");
+    }
+
+    #[test]
+    fn adding_multiple_sessions_keeps_all_ids_and_persists() {
+        let dir = std::env::temp_dir().join(format!(
+            "termect-sessions-test-{}",
+            util::random_id()
+        ));
+        util::ensure_dir(&dir);
+        let path = dir.join("sessions.toml");
+        let mut store = SessionStore {
+            sessions: Vec::new(),
+            path: path.clone(),
+        };
+
+        let mut first_form = form_for(&base_session(SessionKind::Ssh), "");
+        set_field(&mut first_form, SessionKey::Name, "alpha");
+        set_field(&mut first_form, SessionKey::Host, "alpha.lab");
+        let first = build(&first_form, None, &store).unwrap();
+
+        let mut second_form = form_for(&base_session(SessionKind::Ssh), "");
+        set_field(&mut second_form, SessionKey::Name, "beta");
+        set_field(&mut second_form, SessionKey::Host, "beta.lab");
+        let second = build(&second_form, None, &store).unwrap();
+
+        assert!(!first.id.is_empty());
+        assert!(!second.id.is_empty());
+        assert_ne!(first.id, second.id);
+
+        let first_id = store.update(first.clone()).unwrap();
+        let second_id = store.update(second.clone()).unwrap();
+        assert_eq!(first_id, first.id);
+        assert_eq!(second_id, second.id);
+        assert_eq!(store.sessions.len(), 2);
+        assert_eq!(store.get(&first_id).unwrap().name, "alpha");
+        assert_eq!(store.get(&second_id).unwrap().name, "beta");
+
+        let persisted: SessionFile =
+            toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(persisted.session.len(), 2);
+        assert!(persisted
+            .session
+            .iter()
+            .any(|s| s.name == "alpha" && s.id == first_id));
+        assert!(persisted
+            .session
+            .iter()
+            .any(|s| s.name == "beta" && s.id == second_id));
+
+        // Editing an existing session updates it in place, without adding another.
+        let mut edit_form = form_for(&first, "");
+        set_field(&mut edit_form, SessionKey::Host, "alpha2.lab");
+        let edited = build(&edit_form, Some(&first), &store).unwrap();
+        assert_eq!(edited.id, first_id);
+        let edited_id = store.update(edited).unwrap();
+        assert_eq!(edited_id, first_id);
+        assert_eq!(store.sessions.len(), 2);
+        assert_eq!(store.get(&first_id).unwrap().host, "alpha2.lab");
+
+        // A caller that supplies an empty id still gets a fresh entry.
+        let mut direct = base_session(SessionKind::Local);
+        direct.id.clear();
+        direct.name = "gamma".into();
+        let gamma_id = store.update(direct).unwrap();
+        assert!(!gamma_id.is_empty());
+        assert_eq!(store.sessions.len(), 3);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

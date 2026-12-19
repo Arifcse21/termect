@@ -25,6 +25,9 @@ pub fn render(app: &mut App, f: &mut Frame, area: Rect, focused: bool, theme: &T
     }
 
     let mut hits: Vec<(Rect, Hit)> = Vec::new();
+    // Lowest-priority hit covering the panel; clicking empty sidebar space
+    // clears the current folder/session selection.
+    hits.push((area, Hit::SidebarBlank));
     let mut cursor: Option<(u16, u16)> = None;
     let buf = f.buffer_mut();
 
@@ -126,6 +129,8 @@ pub fn render(app: &mut App, f: &mut Frame, area: Rect, focused: bool, theme: &T
 
     let model = app.sidebar_model();
     let selected_id = app.selected_session.clone();
+    let selected_group = app.selected_group.clone();
+    let filter_active = !app.sidebar_filter.trim().is_empty();
     let mut offsets: Vec<(usize, usize)> = Vec::with_capacity(model.len());
     let mut total = 0usize;
     for r in &model {
@@ -139,8 +144,8 @@ pub fn render(app: &mut App, f: &mut Frame, area: Rect, focused: bool, theme: &T
     let list_h = list_rect.height as usize;
     if list_h > 0 {
         if let Some(sel_idx) = model.iter().position(|r| match r {
+            SidebarRow::Group(group) => selected_group.as_deref() == Some(group.as_str()),
             SidebarRow::Session(id) => selected_id.as_deref() == Some(id.as_str()),
-            _ => false,
         }) {
             let start = offsets[sel_idx].0;
             let height = offsets[sel_idx].1;
@@ -185,19 +190,26 @@ pub fn render(app: &mut App, f: &mut Frame, area: Rect, focused: bool, theme: &T
                     if row_y >= list_rect.y as i32 && row_y < list_rect.bottom() as i32 {
                         let yy = row_y as u16;
                         let r = Rect::new(list_rect.x, yy, list_rect.width, 1);
-                        fill(buf, r, Style::default().bg(theme.panel_alt).fg(theme.dim));
-                        let text = format!("▾ {g}");
+                        let selected = selected_group.as_deref() == Some(g.as_str());
+                        let collapsed = !filter_active && app.collapsed_groups.contains(g);
+                        let bg = if selected { theme.selection_bg } else { theme.panel_alt };
+                        let fg = if selected { theme.selection_fg } else { theme.dim };
+                        let style = Style::default()
+                            .bg(bg)
+                            .fg(fg)
+                            .add_modifier(Modifier::BOLD);
+                        fill(buf, r, style);
+                        let arrow = if collapsed { "▸" } else { "▾" };
+                        let text = format!("{arrow} {g}");
                         put(
                             buf,
                             list_rect.x + 1,
                             yy,
                             list_rect.width.saturating_sub(1),
                             &text,
-                            Style::default()
-                                .bg(theme.panel_alt)
-                                .fg(theme.dim)
-                                .add_modifier(Modifier::BOLD),
+                            style,
                         );
+                        hits.push((r, Hit::SidebarGroup(g.clone())));
                     }
                 }
                 SidebarRow::Session(id) => {

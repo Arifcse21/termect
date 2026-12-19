@@ -125,7 +125,14 @@ impl App {
         match key.code {
             KeyCode::Up | KeyCode::Char('k') => self.sidebar_move(-1),
             KeyCode::Down | KeyCode::Char('j') => self.sidebar_move(1),
-            KeyCode::Enter | KeyCode::Char('l') => self.dispatch(Action::OpenSelected),
+            KeyCode::Left | KeyCode::Char('h') => self.sidebar_collapse(),
+            KeyCode::Right | KeyCode::Char('l') => self.sidebar_expand(),
+            KeyCode::Enter => self.dispatch(Action::OpenSelected),
+            KeyCode::Char(' ') => {
+                if let Some(group) = self.selected_group.clone() {
+                    self.toggle_group(&group);
+                }
+            }
             KeyCode::Char('n') => self.dispatch(Action::NewSession),
             KeyCode::Char('e') => self.dispatch(Action::EditSession),
             KeyCode::Char('d') | KeyCode::Delete => self.dispatch(Action::DeleteSession),
@@ -530,6 +537,9 @@ impl App {
                 .map(|(t, h)| h == &hit && now.duration_since(*t) < Duration::from_millis(450))
                 .unwrap_or(false);
             self.last_click = Some((now, hit.clone()));
+            if !matches!(hit, Hit::SidebarGroup(_) | Hit::SidebarSession(_)) {
+                self.selected_group = None;
+            }
             match hit {
                 Hit::Tab(id) => {
                     if let Some(idx) = self.tab_index_by_id(id) {
@@ -539,6 +549,18 @@ impl App {
                 }
                 Hit::TabClose(id) => self.request_close_tab(id),
                 Hit::TabNew => self.dispatch(Action::NewTab),
+                Hit::SidebarBlank => {
+                    self.selected_group = None;
+                    self.selected_session = None;
+                    self.focus = Focus::Sidebar;
+                    self.filter_editing = false;
+                }
+                Hit::SidebarGroup(group) => {
+                    self.select_group(&group);
+                    self.toggle_group(&group);
+                    self.focus = Focus::Sidebar;
+                    self.filter_editing = false;
+                }
                 Hit::SidebarSession(id) => {
                     self.select_session_by_id(&id);
                     self.focus = Focus::Sidebar;
@@ -555,9 +577,16 @@ impl App {
                         self.open_session_by_id(&id);
                     }
                 }
-                Hit::SidebarNew => self.dispatch(Action::NewSession),
-                Hit::SidebarImport => self.dispatch(Action::ImportSshConfig),
+                Hit::SidebarNew => {
+                    self.selected_session = None;
+                    self.dispatch(Action::NewSession);
+                }
+                Hit::SidebarImport => {
+                    self.selected_session = None;
+                    self.dispatch(Action::ImportSshConfig);
+                }
                 Hit::SidebarFilter => {
+                    self.selected_session = None;
                     self.focus = Focus::Sidebar;
                     self.filter_editing = true;
                 }
@@ -702,6 +731,9 @@ impl App {
     }
 
     fn terminal_mouse_down(&mut self, col: u16, row: u16, m: &MouseEvent) {
+        // Clicking anywhere outside a sidebar row clears folder selection so
+        // "New session" does not keep inheriting that folder.
+        self.selected_group = None;
         let Some(tab) = self.tabs.get_mut(self.active) else { return };
         let vp = tab.pane.viewport;
         if !in_rect(vp, col, row) {

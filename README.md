@@ -70,11 +70,14 @@ logging, multi-exec broadcast and more.
   (19 MiB, t=2) + ChaCha20-Poly1305. Create/change master password, store named
   passwords, lock/unlock per run, zeroized on drop. Session forms can save the
   password straight into the vault.
-- **Sessions** — saved SSH/SFTP/S3/local/telnet/serial/RDP/VNC sessions grouped in the
-  sidebar; add/edit/delete; import hosts from `~/.ssh/config` (Ctrl+Shift+I). The
-  session editor dynamically shows only the fields relevant to the selected Type
-  (plus SSH key path when Auth = key; hidden values survive Type changes while the
-  form stays open, and only the selected Type's settings are saved).
+- **Sessions** — saved SSH/SFTP/S3/local/telnet/serial/RDP/VNC sessions grouped into
+  collapsible/expandable sidebar folders; add/edit/delete; import hosts from
+  `~/.ssh/config` (Ctrl+Shift+I). A typed Group creates a new folder automatically,
+  and New session (`n`) defaults into the selected folder; clicking elsewhere in the
+  sidebar clears that folder selection. The session editor dynamically
+  shows only the fields relevant to the selected Type (plus SSH key path when
+  Auth = key; hidden values survive Type changes while the form stays open, and only
+  the selected Type's settings are saved).
 - **Tools menu** — Ping, Traceroute, DNS lookup, Whois, TCP port check, curl fetch,
   Wake-on-LAN. Each opens in its own tab. `termect --wol <mac> [broadcast]` also works.
 - **Snippets** — save named commands (Tools ▸ New command snippet), run them from
@@ -226,7 +229,9 @@ Default bindings (also shown in F1 help and the menus):
 | Leader key | `Ctrl+B`, then `t n o w p s f m l r h q g e`, `1–9`, arrows |
 
 Type while the terminal pane is focused and input goes to the shell; when the sidebar
-or file panel is focused, arrow keys navigate and `Enter` opens.
+or file panel is focused, arrow keys navigate and `Enter` opens. In the sidebar,
+`←`/`→` (or `h`/`l`) collapse/expand the selected folder (or open the selected
+session), `Space` toggles a folder, and folder state is remembered in `config.toml`.
 
 Inside modals/forms: `Tab` / `↑↓` move between fields, `←→` change choices or move the
 cursor, `Enter` submits, `Esc` cancels. Confirm dialogs accept `y`/`n` or `Enter`/`Esc`,
@@ -236,8 +241,10 @@ and every button is clickable.
 
 - **Tab bar**: click to switch, click `×` to close, click `+` to add a local tab,
   middle-click to close.
-- **Sidebar**: single click selects a session, double-click opens it; RDP/VNC
-  sessions launch their GUI client on single click.
+- **Sidebar**: click a folder to collapse/expand it; single click selects a session,
+  double-click opens it; RDP/VNC sessions launch their GUI client on single click.
+  Clicking empty sidebar space, the filter, or New/Import clears the current
+  folder/session selection.
 - **Menu bar**: click a title to open its dropdown, click outside to dismiss.
 - **File browser**: click a row to select, double-click a directory to enter,
   scroll wheel scrolls. Buttons in the panel footer are clickable.
@@ -269,6 +276,7 @@ scrollback = 10000
 mouse = true
 sidebar = true
 sidebar_width = 30
+collapsed_groups = []       # folders collapsed in the sidebar
 files_panel = false
 files_width = 44
 confirm_close = true
