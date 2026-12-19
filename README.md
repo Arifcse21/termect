@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/termect-logo.svg">
+    <img src="assets/termect-logo-on-light.svg" alt="Termect" width="560">
+  </picture>
+</p>
+
 # Termect
 
 A workspace that runs **inside your terminal** (TUI):

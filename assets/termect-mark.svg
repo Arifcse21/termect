@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="72 83 368 346" width="368" height="346" role="img" aria-labelledby="termect-mark-title termect-mark-desc">
+  <title id="termect-mark-title">Termect mark</title>
+  <desc id="termect-mark-desc">Two interlocking rounded links form a T: a mint horizontal link over a sky-blue vertical link.</desc>
+  <defs>
+    <linearGradient id="tc-mark-mint" x1="0.1" y1="0.05" x2="0.85" y2="0.95">
+      <stop offset="0" stop-color="#9BFAD2"/>
+      <stop offset="0.45" stop-color="#6EF2B6"/>
+      <stop offset="1" stop-color="#2FBF93"/>
+    </linearGradient>
+    <linearGradient id="tc-mark-sky" x1="0.15" y1="0" x2="0.9" y2="1">
+      <stop offset="0" stop-color="#8FD4FF"/>
+      <stop offset="0.5" stop-color="#67B7FF"/>
+      <stop offset="1" stop-color="#4581F2"/>
+    </linearGradient>
+  </defs>
+  <rect x="207" y="148" width="98" height="256" rx="36" fill="none" stroke="url(#tc-mark-sky)" stroke-width="34"/>
+  <rect x="97" y="108" width="318" height="82" rx="32" fill="none" stroke="url(#tc-mark-mint)" stroke-width="34"/>
+</svg>

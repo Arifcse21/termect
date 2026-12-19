@@ -16,7 +16,7 @@ const LANDING_HTML = `<!doctype html>
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://termect.arifcse21.com/">
 <meta name="twitter:card" content="summary">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%236ef2b6'/%3E%3Cpath d='M17 21l12 11-12 11M33 43h14' fill='none' stroke='%2307130d' stroke-width='6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%2308121a'/%3E%3Crect x='25.9' y='18.5' width='12.2' height='32' rx='4.5' fill='none' stroke='%2367b7ff' stroke-width='4.3'/%3E%3Crect x='12.1' y='13.5' width='39.8' height='10.3' rx='4' fill='none' stroke='%236ef2b6' stroke-width='4.3'/%3E%3C/svg%3E">
 <style>
 :root {
   --bg: #070b0f;
@@ -95,16 +95,15 @@ pre code { padding: 0; border: 0; background: none; color: inherit; font-size: i
 .nav { min-height: 68px; display: flex; align-items: center; gap: 22px; }
 .brand { display: inline-flex; align-items: center; gap: 10px; text-decoration: none; color: var(--text); flex: none; }
 .brand-mark {
-  width: 30px;
-  height: 30px;
-  display: grid;
-  place-items: center;
-  border-radius: 8px;
-  background: var(--accent);
-  color: #06130d;
-  box-shadow: 0 8px 24px -10px rgba(110, 242, 182, 0.75);
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border-radius: 9px;
+  background: linear-gradient(145deg, #10212e, #071018 58%, #050b10);
+  border: 1px solid rgba(154, 184, 210, 0.2);
+  box-shadow: 0 8px 24px -12px rgba(110, 242, 182, 0.6);
 }
-.brand-mark svg { width: 18px; height: 18px; }
+.brand-mark svg { width: 100%; height: 100%; display: block; }
 .brand-name { font-family: var(--mono); font-size: 1.05rem; font-weight: 700; letter-spacing: -0.02em; }
 .brand-badge {
   padding-left: 10px;
@@ -525,7 +524,7 @@ h2 { margin: 0; font-size: clamp(1.95rem, 3.7vw, 3.1rem); font-weight: 730; line
   <div class="wrap nav">
     <a class="brand" href="#top" aria-label="Termect home">
       <span class="brand-mark" aria-hidden="true">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 7 5 5-5 5M12 17h7"/></svg>
+        <svg viewBox="0 0 512 512"><rect x="207" y="148" width="98" height="256" rx="36" fill="none" stroke="#67b7ff" stroke-width="38"/><rect x="97" y="108" width="318" height="82" rx="32" fill="none" stroke="#6ef2b6" stroke-width="38"/></svg>
       </span>
       <span class="brand-name">termect</span>
       <span class="brand-badge">TUI workspace</span>
@@ -855,7 +854,7 @@ h2 { margin: 0; font-size: clamp(1.95rem, 3.7vw, 3.1rem); font-weight: 730; line
     <div class="footer-brand">
       <a class="brand" href="#top" aria-label="Termect home">
         <span class="brand-mark" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 7 5 5-5 5M12 17h7"/></svg>
+          <svg viewBox="0 0 512 512"><rect x="207" y="148" width="98" height="256" rx="36" fill="none" stroke="#67b7ff" stroke-width="38"/><rect x="97" y="108" width="318" height="82" rx="32" fill="none" stroke="#6ef2b6" stroke-width="38"/></svg>
         </span>
         <span class="brand-name">termect</span>
       </a>
