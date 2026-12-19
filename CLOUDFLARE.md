@@ -1,12 +1,15 @@
 # Cloudflare setup for Termect
 
 This guide configures `https://termect.arifcse21.com` using a Cloudflare Worker
-for the `arifcse21.com` zone. The Worker serves the installer and redirects
-release downloads to GitHub Releases.
+for the `arifcse21.com` zone. The Worker serves the static landing page and
+installer, and redirects release downloads to GitHub Releases.
 
 ## What the Worker serves
 
-- `GET /` — plain-text install instructions and the local uninstaller path.
+- `GET /` — a self-contained static HTML landing page with an overview,
+  feature highlights, copyable install commands, platform requirements and
+  local uninstaller instructions. CSS and JavaScript are inlined; no external
+  fonts, images or scripts are loaded.
 - `GET /install` and `GET /install.sh` — serves `install.sh` from the `main`
   branch of `Arifcse21/termect` (cached for 5 minutes).
 - `GET /releases/latest/<asset>` — 302 redirect to the latest GitHub Release
@@ -71,8 +74,10 @@ gh release view v0.1.0 --json assets --jq '.assets[].name'
 
 ## Deploy the Worker
 
-`install.js` at the repository root is the Worker source. The code is also
-included below for dashboard copy/paste.
+[`install.js`](./install.js) at the repository root is the complete Worker
+source. It embeds the landing page and serves all routes without any bindings
+or static asset configuration. For the dashboard option below, open
+[`install.js`](./install.js) and copy its full contents into the Worker editor.
 
 ### Option A: Cloudflare dashboard (recommended)
 
@@ -133,90 +138,17 @@ Custom Domains (Option A/B) are preferred.
 
 ## Worker code (`install.js`)
 
-```js
-const REPO = "Arifcse21/termect";
-const BRANCH = "main";
-const RAW_BASE = `https://raw.githubusercontent.com/${REPO}/${BRANCH}`;
+[`install.js`](./install.js) at the repository root is the single source of
+truth for the Worker. It contains the inline landing page HTML/CSS/JS, serves
+`/install` and `/install.sh` from the `main` branch, and redirects
+`/releases/latest/<asset>` and `/releases/v<version>/<asset>` requests to
+GitHub Releases.
 
-export default {
-  async fetch(request) {
-    if (request.method !== "GET" && request.method !== "HEAD") {
-      return new Response("Method Not Allowed\n", {
-        status: 405,
-        headers: { Allow: "GET, HEAD" },
-      });
-    }
-
-    const url = new URL(request.url);
-    const path = url.pathname.replace(/\/+$/, "") || "/";
-
-    if (path === "/") {
-      return new Response(
-        "Termect installer:\n" +
-          "  curl -fsSL https://termect.arifcse21.com/install | sh\n" +
-          "\n" +
-          "After installing, uninstall with the local copy:\n" +
-          "  ~/.local/bin/termect-uninstall.sh\n",
-        {
-          headers: { "Content-Type": "text/plain; charset=utf-8" },
-        }
-      );
-    }
-
-    if (path === "/install" || path === "/install.sh") {
-      return serveScript(`${RAW_BASE}/install.sh`, request.method);
-    }
-
-    const match = path.match(
-      /^\/releases\/(latest|v[A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)$/
-    );
-
-    if (match) {
-      const [, channel, asset] = match;
-
-      const target =
-        channel === "latest"
-          ? `https://github.com/${REPO}/releases/latest/download/${encodeURIComponent(asset)}`
-          : `https://github.com/${REPO}/releases/download/${encodeURIComponent(
-              channel
-            )}/${encodeURIComponent(asset)}`;
-
-      return Response.redirect(target, 302);
-    }
-
-    return new Response("Not Found\n", { status: 404 });
-  },
-};
-
-async function serveScript(url, method) {
-  const upstream = await fetch(url, {
-    cf: {
-      cacheEverything: true,
-      cacheTtl: 300,
-    },
-  });
-
-  if (!upstream.ok) {
-    return new Response(
-      `Failed to load script from GitHub (${upstream.status})\n`,
-      {
-        status: 502,
-        headers: { "Content-Type": "text/plain; charset=utf-8" },
-      }
-    );
-  }
-
-  const headers = new Headers();
-  headers.set("Content-Type", "text/x-shellscript; charset=utf-8");
-  headers.set("Cache-Control", "public, max-age=300");
-  headers.set("X-Content-Type-Options", "nosniff");
-
-  return new Response(method === "HEAD" ? null : upstream.body, {
-    status: 200,
-    headers,
-  });
-}
-```
+The Worker needs no KV, R2, D1 or static-assets binding. For the Cloudflare
+dashboard option, copy the entire contents of
+[`install.js`](./install.js) into the Worker editor and deploy. The landing
+page is returned with a restrictive Content-Security-Policy (inline styles and
+script only, no external resources) and standard security headers.
 
 ## Verify the deployment
 
@@ -224,8 +156,8 @@ Wait for the custom domain certificate/status to become active (usually under a
 minute), then run:
 
 ```sh
-# Installer instructions
-curl -fsSL https://termect.arifcse21.com/
+# Landing page (expect HTML containing the hero title and install command)
+curl -fsSL https://termect.arifcse21.com/ | grep -m1 'Every connection'
 
 # Installer script (canonical route and alias)
 curl -fsSL https://termect.arifcse21.com/install | head -n 5
