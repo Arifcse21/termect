@@ -459,6 +459,8 @@ h2 { margin: 0; font-size: clamp(1.95rem, 3.7vw, 3.1rem); font-weight: 730; line
 .footer-main { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 0.8fr) minmax(0, 0.8fr); gap: clamp(28px, 5vw, 64px); padding: 46px 0 36px; }
 .footer-brand p { max-width: 340px; margin: 14px 0 10px; color: var(--muted); font-size: 0.88rem; line-height: 1.65; }
 .footer-note { color: var(--faint); font-family: var(--mono); font-size: 0.7rem; }
+.footer-note a { color: var(--muted); text-decoration: underline; text-underline-offset: 2px; }
+.footer-note a:hover { color: var(--text); }
 .footer-col h3 { margin: 2px 0 13px; color: #c4d3e0; font-family: var(--mono); font-size: 0.68rem; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; }
 .footer-col a { display: block; width: fit-content; margin: 8px 0; color: var(--muted); font-size: 0.87rem; text-decoration: none; transition: color 0.15s ease; }
 .footer-col a:hover { color: var(--text); }
@@ -858,7 +860,7 @@ h2 { margin: 0; font-size: clamp(1.95rem, 3.7vw, 3.1rem); font-weight: 730; line
         <span class="brand-name">termect</span>
       </a>
       <p>An all-in-one TUI workspace for SSH, files, tunnels, secrets, and everyday network tools — right inside your terminal.</p>
-      <span class="footer-note">Open source · MIT licensed · Built with Rust</span>
+      <span class="footer-note">Open source · <a href="https://github.com/Arifcse21/termect/blob/main/LICENSE">MIT licensed</a> · Built with Rust</span>
     </div>
     <div class="footer-col">
       <h3>Project</h3>

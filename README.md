@@ -453,3 +453,11 @@ The codebase is a single binary crate:
 - `src/ui/` — ratatui widgets: sidebar, tabs/terminal, files, modals, palette, menus
 - `src/ssh.rs`, `src/sftp.rs`, `src/s3.rs`, `src/tunnel.rs`, `src/session.rs` — session/transfer plumbing
 - `src/secrets.rs` — encrypted vault; `src/tools.rs` — network tools; `src/config.rs` — settings
+
+## Contributors
+
+- [Arifcse21](https://github.com/Arifcse21) — author and maintainer
+
+## License
+
+Termect is released under the [MIT License](LICENSE).
