@@ -974,9 +974,11 @@ esac
         let _ = fs::remove_dir_all(&dir);
     }
 
-    fn real_s3_spec() -> S3Spec {
-        let endpoint = std::env::var("TERMECT_TEST_S3_ENDPOINT")
-            .expect("set TERMECT_TEST_S3_ENDPOINT (for example http://127.0.0.1:9090)");
+    fn real_s3_spec() -> Option<S3Spec> {
+        let endpoint = std::env::var("TERMECT_TEST_S3_ENDPOINT").ok()?;
+        if endpoint.trim().is_empty() {
+            return None;
+        }
         let access_key = std::env::var("TERMECT_TEST_S3_ACCESS_KEY")
             .unwrap_or_else(|_| "termecttest".into());
         let secret_key = std::env::var("TERMECT_TEST_S3_SECRET_KEY")
@@ -984,20 +986,19 @@ esac
         let region = std::env::var("TERMECT_TEST_S3_REGION")
             .unwrap_or_else(|_| "us-east-1".into());
         let aws_exe = std::env::var("TERMECT_TEST_S3_AWS").unwrap_or_else(|_| "aws".into());
-        S3Spec {
+        Some(S3Spec {
             aws_exe,
             endpoint,
             region,
             profile: String::new(),
             access_key,
             secret_key: Some(Zeroizing::new(secret_key)),
-        }
+        })
     }
 
     #[test]
-    #[ignore = "requires TERMECT_TEST_S3_ENDPOINT (local S3-compatible server) and aws CLI"]
     fn real_s3_browser_and_transfer_roundtrip() {
-        let spec = real_s3_spec();
+        let Some(spec) = real_s3_spec() else { return };
         let bucket = format!("termect-it-{}", util::random_id());
         let create_args = {
             let mut args = global_args(&spec);

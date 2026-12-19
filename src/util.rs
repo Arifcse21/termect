@@ -51,8 +51,7 @@ pub fn expand_tilde(s: &str) -> PathBuf {
 }
 
 pub fn random_id() -> String {
-    use rand::Rng;
-    format!("{:016x}", rand::thread_rng().gen::<u64>())
+    format!("{:016x}", rand::random::<u64>())
 }
 
 pub fn hash_id(s: &str) -> String {

@@ -386,8 +386,10 @@ cargo build --release
 
 ### Testing S3 against a local container
 
-Termect's live S3 test is ignored by default. Start an S3-compatible server such
-as S3Mock, then run the test with its endpoint and credentials:
+Termect's live S3 test runs when `TERMECT_TEST_S3_ENDPOINT` is set and skips
+itself otherwise, so the normal test suite stays offline by default. Start an
+S3-compatible server such as S3Mock, then run the test with its endpoint and
+credentials:
 
 ```sh
 docker run -d --name termect-s3mock -p 127.0.0.1:9090:9090 adobe/s3mock:latest
@@ -396,7 +398,7 @@ TERMECT_TEST_S3_ENDPOINT=http://127.0.0.1:9090 \
 TERMECT_TEST_S3_ACCESS_KEY=termecttest \
 TERMECT_TEST_S3_SECRET_KEY=termecttestsecret \
 TERMECT_TEST_S3_REGION=us-east-1 \
-cargo test real_s3_browser_and_transfer_roundtrip -- --ignored --nocapture
+cargo test real_s3_browser_and_transfer_roundtrip -- --nocapture
 ```
 
 The test creates a temporary bucket, then exercises bucket/prefix listing,
