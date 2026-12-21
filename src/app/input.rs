@@ -9,7 +9,7 @@ use crate::input::{chord_from_event, Action};
 use crate::menu;
 use crate::term::encode_key;
 use super::{
-    App, Drag, Focus, FormKind, FormState, Hit, Modal,
+    App, Drag, Focus, FormKind, FormState, Hit, Modal, TerminalClick,
 };
 
 fn in_rect(r: Rect, col: u16, row: u16) -> bool {
@@ -370,12 +370,12 @@ impl App {
         match key.code {
             KeyCode::Esc | KeyCode::F(9) => self.menu_open = None,
             KeyCode::Left => {
-                let next = (mi + menus.len() - 1) % menus.len();
+                let next = menu::step_menu(&menus, mi, -1);
                 self.menu_open = Some(next);
                 self.menu_sel = menu::first_selectable(&menus[next].items);
             }
             KeyCode::Right => {
-                let next = (mi + 1) % menus.len();
+                let next = menu::step_menu(&menus, mi, 1);
                 self.menu_open = Some(next);
                 self.menu_sel = menu::first_selectable(&menus[next].items);
             }
@@ -474,9 +474,27 @@ impl App {
             }
             _ => {}
         }
-        let overlay = self.palette.open || self.menu_open.is_some() || !matches!(self.modal, Modal::None);
+        let overlay = self.palette.open || !matches!(self.modal, Modal::None);
         match m.kind {
             MouseEventKind::Down(btn) => {
+                // The palette/modal keep their existing overlay behavior:
+                // only hits registered by the overlay itself are clickable.
+                if self.palette.open {
+                    if let Some(idx) = self.hit_index(col, row) {
+                        if idx >= self.overlay_hit_start {
+                            let hit = self.hits[idx].1.clone();
+                            self.on_click(hit, btn, &m);
+                        }
+                    }
+                    return;
+                }
+                // A click anywhere while a navbar menu is open is consumed by
+                // the menu layer: menu items run, another top-level menu
+                // switches, and anything else closes the menu.
+                if self.menu_open.is_some() {
+                    self.handle_menu_mouse(btn, col, row, &m);
+                    return;
+                }
                 if let Some(idx) = self.hit_index(col, row) {
                     if overlay && idx < self.overlay_hit_start {
                         return;
@@ -491,19 +509,19 @@ impl App {
                 self.terminal_mouse_down(col, row, &m);
             }
             MouseEventKind::Drag(_) => {
-                if overlay {
+                if overlay || self.menu_open.is_some() {
                     return;
                 }
                 self.terminal_mouse_drag(col, row, &m);
             }
             MouseEventKind::Up(_) => {
-                if overlay {
+                if overlay || self.menu_open.is_some() {
                     return;
                 }
                 self.terminal_mouse_up(&m);
             }
             MouseEventKind::Moved => {
-                if overlay {
+                if overlay || self.menu_open.is_some() {
                     return;
                 }
                 if self.drag == Some(Drag::AppMouse) {
@@ -514,7 +532,20 @@ impl App {
         }
     }
 
+    fn handle_menu_mouse(&mut self, btn: MouseButton, col: u16, row: u16, m: &MouseEvent) {
+        if btn != MouseButton::Left {
+            self.menu_open = None;
+            return;
+        }
+        match self.hit_index(col, row).map(|idx| self.hits[idx].1.clone()) {
+            Some(Hit::MenuTop(i)) => self.on_click(Hit::MenuTop(i), btn, m),
+            Some(Hit::MenuItem(mi, ii)) => self.on_click(Hit::MenuItem(mi, ii), btn, m),
+            _ => self.menu_open = None,
+        }
+    }
+
     fn on_click(&mut self, hit: Hit, btn: MouseButton, m: &MouseEvent) {
+        self.last_terminal_click = None;
         // Middle click closes tabs (classic terminal behaviour).
         if btn == MouseButton::Middle {
             match hit {
@@ -601,7 +632,10 @@ impl App {
                 }
                 Hit::FileBtn(b) => self.file_btn_action(b),
                 Hit::MenuTop(i) => {
-                    if self.menu_open == Some(i) {
+                    if let Some(action) = menu::menus().get(i).and_then(|m| m.action.clone()) {
+                        self.menu_open = None;
+                        self.dispatch(action);
+                    } else if self.menu_open == Some(i) {
                         self.menu_open = None;
                     } else {
                         self.open_menu(Some(i));
@@ -737,6 +771,7 @@ impl App {
         let Some(tab) = self.tabs.get_mut(self.active) else { return };
         let vp = tab.pane.viewport;
         if !in_rect(vp, col, row) {
+            self.last_terminal_click = None;
             return;
         }
         self.focus = Focus::Terminal;
@@ -748,16 +783,48 @@ impl App {
             match btn {
                 MouseButton::Left => {
                     if tab.pane.wants_mouse() && !shift && tab.pane.is_alive() {
+                        self.last_terminal_click = None;
                         if let Some(bytes) = tab.pane.encode_mouse(m, rel_x, rel_y) {
                             tab.pane.write_input(&bytes);
                         }
                         self.drag = Some(Drag::AppMouse);
                     } else {
-                        tab.pane.selection_begin(rel_y, rel_x);
-                        self.drag = Some(Drag::Select);
+                        let now = Instant::now();
+                        let count = match self.last_terminal_click {
+                            Some(prev)
+                                if prev.row == rel_y
+                                    && prev.col == rel_x
+                                    && now.duration_since(prev.at) <= Duration::from_millis(450)
+                                    && prev.count < 3 =>
+                            {
+                                prev.count + 1
+                            }
+                            _ => 1,
+                        };
+                        self.last_terminal_click = Some(TerminalClick {
+                            at: now,
+                            row: rel_y,
+                            col: rel_x,
+                            count,
+                        });
+                        match count {
+                            2 => {
+                                tab.pane.select_word(rel_y, rel_x);
+                                self.drag = None;
+                            }
+                            3 => {
+                                tab.pane.select_line(rel_y);
+                                self.drag = None;
+                            }
+                            _ => {
+                                tab.pane.selection_begin(rel_y, rel_x);
+                                self.drag = Some(Drag::Select);
+                            }
+                        }
                     }
                 }
                 MouseButton::Right => {
+                    self.last_terminal_click = None;
                     if tab.pane.wants_mouse() && !shift && tab.pane.is_alive() {
                         if let Some(bytes) = tab.pane.encode_mouse(m, rel_x, rel_y) {
                             tab.pane.write_input(&bytes);
@@ -766,41 +833,46 @@ impl App {
                         tab.pane.selection_clear();
                     }
                 }
-                MouseButton::Middle => {}
+                MouseButton::Middle => {
+                    self.last_terminal_click = None;
+                }
             }
         }
     }
 
     fn terminal_mouse_drag(&mut self, col: u16, row: u16, m: &MouseEvent) {
         let Some(drag) = self.drag else { return };
-        let Some(tab) = self.tabs.get_mut(self.active) else { return };
-        let vp = tab.pane.viewport;
-        let rel_x = col.saturating_sub(vp.x).min(vp.width.saturating_sub(1));
-        let rel_y = row.saturating_sub(vp.y).min(vp.height.saturating_sub(1));
-        match drag {
-            Drag::Select => {
-                if matches!(m.kind, MouseEventKind::Drag(MouseButton::Left)) {
-                    tab.pane.selection_update(rel_y, rel_x);
+        let selected = {
+            let Some(tab) = self.tabs.get_mut(self.active) else { return };
+            let vp = tab.pane.viewport;
+            let rel_x = col.saturating_sub(vp.x).min(vp.width.saturating_sub(1));
+            let rel_y = row.saturating_sub(vp.y).min(vp.height.saturating_sub(1));
+            match drag {
+                Drag::Select => {
+                    if matches!(m.kind, MouseEventKind::Drag(MouseButton::Left)) {
+                        tab.pane.selection_update(rel_y, rel_x);
+                    }
+                }
+                Drag::AppMouse => {
+                    if let Some(bytes) = tab.pane.encode_mouse(m, rel_x, rel_y) {
+                        tab.pane.write_input(&bytes);
+                    }
                 }
             }
-            Drag::AppMouse => {
-                if let Some(bytes) = tab.pane.encode_mouse(m, rel_x, rel_y) {
-                    tab.pane.write_input(&bytes);
-                }
-            }
+            drag == Drag::Select && tab.pane.has_selection()
+        };
+        if selected {
+            // An actual drag is not a click; don't let it count toward a
+            // multi-click. Small jitter within the same cell does not count.
+            self.last_terminal_click = None;
         }
     }
 
     fn terminal_mouse_up(&mut self, m: &MouseEvent) {
         match self.drag.take() {
-            Some(Drag::Select) => {
-                let text = self.active_tab().and_then(|t| t.pane.selection_text());
-                if let Some(t) = text {
-                    if !t.is_empty() {
-                        self.copy_text_to_clipboard(&t);
-                    }
-                }
-            }
+            // Selection stays visible until the next click; copy explicitly
+            // with Ctrl+Shift+C instead of copying on mouse release.
+            Some(Drag::Select) => {}
             Some(Drag::AppMouse) => {
                 if let Some(tab) = self.tabs.get_mut(self.active) {
                     let vp = tab.pane.viewport;

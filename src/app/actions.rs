@@ -16,6 +16,26 @@ use super::{
     SidebarRow, TabKind,
 };
 
+const ABOUT_MAINTAINER: &str = "Arifcse21";
+const ABOUT_EMAIL: &str = "ping@arifcse21.com";
+/// Solana network donation wallet address.
+const SOLANA_DONATION_WALLET: &str = "A8qJWveDexeEtEzp8iXs7bG4451Dfqzpijg8GRqjhAvW";
+
+pub fn about_body() -> String {
+    let donate = if SOLANA_DONATION_WALLET.is_empty() {
+        "Donate (Solana): address coming soon".to_string()
+    } else {
+        format!("Donate (Solana): {SOLANA_DONATION_WALLET}")
+    };
+    format!(
+        "Termect {}\n\nAn all-in-one workspace, in the terminal.\n\n• Tabs with local shells, SSH, telnet, serial and network tools\n• SFTP and S3 file browsers with upload/download\n• SSH port forwarding manager (-L / -R / -D)\n• Encrypted credential vault (Argon2id + ChaCha20-Poly1305)\n• Multi-exec, session logging, snippets, command palette, mouse support\n\nBuilt with Rust, ratatui and OpenSSH.\n\nMaintainer: {}\nEmail: {}\n{}",
+        env!("CARGO_PKG_VERSION"),
+        ABOUT_MAINTAINER,
+        ABOUT_EMAIL,
+        donate
+    )
+}
+
 pub fn askpass_remove_keys() -> Vec<String> {
     ["SSH_ASKPASS", "SSH_ASKPASS_REQUIRE", "TERMECT_ASKPASS_SECRET"]
         .iter()
@@ -95,13 +115,9 @@ impl App {
             Action::Palette => self.open_palette(),
             Action::Menu => self.open_menu(None),
             Action::About => {
-                let body = format!(
-                    "Termect {}\n\nAn all-in-one workspace, in the terminal.\n\n• Tabs with local shells, SSH, telnet, serial and network tools\n• SFTP and S3 file browsers with upload/download\n• SSH port forwarding manager (-L / -R / -D)\n• Encrypted credential vault (Argon2id + ChaCha20-Poly1305)\n• Multi-exec, session logging, snippets, command palette, mouse support\n\nBuilt with Rust, ratatui and OpenSSH.",
-                    env!("CARGO_PKG_VERSION")
-                );
                 self.modal = Modal::Message {
                     title: "About Termect".into(),
-                    body,
+                    body: about_body(),
                     error: false,
                 };
             }
@@ -1094,7 +1110,12 @@ impl App {
 
     pub fn open_menu(&mut self, index: Option<usize>) {
         let menus = super::super::menu::menus();
-        let idx = index.unwrap_or(0).min(menus.len().saturating_sub(1));
+        let mut idx = index.unwrap_or(0).min(menus.len().saturating_sub(1));
+        if menus.get(idx).map(|m| m.items.is_empty()).unwrap_or(false) {
+            if let Some(pos) = menus.iter().position(|m| !m.items.is_empty()) {
+                idx = pos;
+            }
+        }
         self.menu_open = Some(idx);
         self.menu_sel = menus[idx]
             .items
@@ -1312,6 +1333,15 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn about_includes_brief_contact_and_donate() {
+        let body = about_body();
+        assert!(body.contains("An all-in-one workspace, in the terminal."));
+        assert!(body.contains("Maintainer: Arifcse21"));
+        assert!(body.contains("Email: ping@arifcse21.com"));
+        assert!(body.contains("Donate (Solana): A8qJWveDexeEtEzp8iXs7bG4451Dfqzpijg8GRqjhAvW"));
+    }
 
     #[test]
     fn rdp_clients_include_freerdp3_names() {

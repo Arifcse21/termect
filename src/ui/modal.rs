@@ -154,7 +154,7 @@ fn render_help(app: &App, f: &mut Frame, area: Rect, theme: &Theme, hits: &mut V
     lines.push(vec![]);
     lines.push(vec![("Mouse".to_string(), s_section)]);
     for l in wrap_text(
-        "Click tabs, sidebar folders/sessions, files and menu items. Click a folder to collapse or expand it. Double-click a session or file to open it (RDP/VNC sessions launch on single click); middle-click a tab to close it. Drag over terminal text to select (release copies to clipboard). Wheel scrolls scrollback and lists. Hold Shift over a mouse-aware terminal app to send events to the app and select text instead.",
+        "Click tabs, sidebar folders/sessions, files and menu items. Click a folder to collapse or expand it. Double-click a session or file to open it (RDP/VNC sessions launch on single click); middle-click a tab to close it. Drag over terminal text to select (copy with Ctrl+Shift+C; triple-click selects a line). Wheel scrolls scrollback and lists. Hold Shift over a mouse-aware terminal app to send events to the app and select text instead.",
         pad_inner.max(10),
     ) {
         lines.push(vec![(l, s_fg)]);
@@ -163,7 +163,7 @@ fn render_help(app: &App, f: &mut Frame, area: Rect, theme: &Theme, hits: &mut V
     lines.push(vec![]);
     lines.push(vec![("Clipboard & forms".to_string(), s_section)]);
     for l in wrap_text(
-        "Copy: select and release or Ctrl+Shift+C (system clipboard via wl-clipboard/xclip/xsel, OSC 52 fallback). Paste: Ctrl+Shift+V (or terminal bracketed paste) — works in terminals, forms and palette. In forms: Tab/↑↓ move, ←→ edit or change choices, Enter submit, Esc cancel, Ctrl+U clear a field.",
+        "Copy: select text then Ctrl+Shift+C (system clipboard via wl-clipboard/xclip/xsel, OSC 52 fallback). Paste: Ctrl+Shift+V (or terminal bracketed paste) — works in terminals, forms and palette. In forms: Tab/↑↓ move, ←→ edit or change choices, Enter submit, Esc cancel, Ctrl+U clear a field.",
         pad_inner.max(10),
     ) {
         lines.push(vec![(l, s_fg)]);

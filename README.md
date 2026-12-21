@@ -35,7 +35,8 @@ logging, multi-exec broadcast and more.
 - **Mouse support** — click tabs, sidebar sessions (RDP/VNC launch on click;
   other sessions double-click to open), menu bar
   dropdowns, modal buttons, screen focus, scroll wheel in terminal scrollback, and
-  drag selection (auto-copied to the clipboard). Mouse is forwarded to full-screen
+  drag selection (copy with `Ctrl+Shift+C`, paste with `Ctrl+Shift+V`; triple-click
+  selects a line). Mouse is forwarded to full-screen
   apps that request it.
 - **Terminal emulation** — `vt100` emulator with scrollback (default 10,000 lines),
   256-color / truecolor, alternate screen, bracketed paste, mouse reporting,

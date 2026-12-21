@@ -34,6 +34,8 @@ impl MenuItem {
 pub struct Menu {
     pub title: &'static str,
     pub items: Vec<MenuItem>,
+    /// Action executed directly by clicking the top-level navbar label (no dropdown).
+    pub action: Option<Action>,
 }
 
 /// Build the full menu bar. Rebuilt on demand so dynamic labels stay in sync.
@@ -60,6 +62,7 @@ pub fn menus() -> Vec<Menu> {
             MenuItem::sep(),
             MenuItem::item("Quit Termect", "Ctrl+Shift+Q", Action::Quit),
         ],
+        action: None,
     };
 
     let edit = Menu {
@@ -82,6 +85,7 @@ pub fn menus() -> Vec<Menu> {
             MenuItem::item("Delete remote entry", "", Action::DeleteFile),
             MenuItem::item("Toggle hidden files", "", Action::ToggleHidden),
         ],
+        action: None,
     };
 
     let view = Menu {
@@ -103,6 +107,7 @@ pub fn menus() -> Vec<Menu> {
             MenuItem::item("Scroll to top", "Ctrl+Shift+Home", Action::ScrollTop),
             MenuItem::item("Scroll to bottom", "Ctrl+Shift+End", Action::ScrollBottom),
         ],
+        action: None,
     };
 
     let mut tab_items = vec![
@@ -126,6 +131,7 @@ pub fn menus() -> Vec<Menu> {
     let tabs = Menu {
         title: "Tabs",
         items: tab_items,
+        action: None,
     };
 
     let mut tool_items = Vec::new();
@@ -137,6 +143,7 @@ pub fn menus() -> Vec<Menu> {
     let tools = Menu {
         title: "Tools",
         items: tool_items,
+        action: None,
     };
 
     let tunnels = Menu {
@@ -145,6 +152,7 @@ pub fn menus() -> Vec<Menu> {
             MenuItem::item("Open port-forwarding manager", "F4", Action::Tunnels),
             MenuItem::item("New tunnel…", "", Action::NewTunnel),
         ],
+        action: None,
     };
 
     let help = Menu {
@@ -152,12 +160,17 @@ pub fn menus() -> Vec<Menu> {
         items: vec![
             MenuItem::item("Keyboard shortcuts & help", "F1", Action::Help),
             MenuItem::item("Command palette", "Ctrl+P", Action::Palette),
-            MenuItem::sep(),
-            MenuItem::item("About Termect", "", Action::About),
         ],
+        action: None,
     };
 
-    vec![session, edit, view, tabs, tools, tunnels, help]
+    let about = Menu {
+        title: "About",
+        items: Vec::new(),
+        action: Some(Action::About),
+    };
+
+    vec![session, edit, view, tabs, tools, tunnels, help, about]
 }
 
 /// Index of the first actionable (non-separator) item.
@@ -166,6 +179,24 @@ pub fn first_selectable(items: &[MenuItem]) -> usize {
         .iter()
         .position(|it| !it.separator && it.action.is_some())
         .unwrap_or(0)
+}
+
+/// Move to the next dropdown menu in `delta` direction, skipping direct-action
+/// top-level labels such as About.
+pub fn step_menu(menus: &[Menu], current: usize, delta: i32) -> usize {
+    let n = menus.len();
+    if n == 0 {
+        return 0;
+    }
+    let mut i = current.min(n - 1) as i32;
+    for _ in 0..n {
+        i = (i + delta).rem_euclid(n as i32);
+        let idx = i as usize;
+        if !menus[idx].items.is_empty() {
+            return idx;
+        }
+    }
+    current.min(n - 1)
 }
 
 /// Move the selection by `delta`, skipping separators and wrapping around.
@@ -183,4 +214,19 @@ pub fn step_selectable(items: &[MenuItem], cur: usize, delta: i32) -> usize {
         }
     }
     cur.min(n - 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn about_is_its_own_navbar_menu_not_under_help() {
+        let menus = menus();
+        let help = menus.iter().find(|m| m.title == "Help").expect("Help menu");
+        assert!(help.items.iter().all(|it| it.action != Some(Action::About)));
+        let about = menus.iter().find(|m| m.title == "About").expect("About menu");
+        assert_eq!(about.action, Some(Action::About));
+        assert!(about.items.is_empty());
+    }
 }

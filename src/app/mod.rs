@@ -568,6 +568,15 @@ pub enum Drag {
     AppMouse,
 }
 
+/// Last terminal click used to detect double/triple clicks at the same cell.
+#[derive(Clone, Copy, Debug)]
+pub struct TerminalClick {
+    pub at: Instant,
+    pub row: u16,
+    pub col: u16,
+    pub count: u8,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SidebarRow {
     Group(String),
@@ -624,6 +633,7 @@ pub struct App {
     pub files_list_rect: Rect,
     pub sidebar_list_rect: Rect,
     pub last_click: Option<(Instant, Hit)>,
+    pub last_terminal_click: Option<TerminalClick>,
     pub should_quit: bool,
     pub terminal_size: (u16, u16),
     pub started: Instant,
@@ -682,6 +692,7 @@ impl App {
             files_list_rect: Rect::default(),
             sidebar_list_rect: Rect::default(),
             last_click: None,
+            last_terminal_click: None,
             should_quit: false,
             terminal_size: (0, 0),
             started: Instant::now(),

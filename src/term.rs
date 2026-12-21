@@ -36,6 +36,9 @@ pub struct TerminalPane {
     pub viewport: Rect,
     sel_anchor: Option<(u16, u16)>,
     sel_head: Option<(u16, u16)>,
+    /// True once a drag has actually moved away from the click anchor, or a
+    /// word/line selection was made with a multi-click.
+    sel_active: bool,
     pub last_rx: Instant,
     last_bell: usize,
     pub bell: bool,
@@ -127,6 +130,7 @@ impl TerminalPane {
             viewport: Rect::default(),
             sel_anchor: None,
             sel_head: None,
+            sel_active: false,
             last_rx: Instant::now(),
             last_bell: 0,
             bell: false,
@@ -327,6 +331,7 @@ impl TerminalPane {
         self.scroll = 0;
         self.sel_anchor = None;
         self.sel_head = None;
+        self.sel_active = false;
         self.dirty = true;
     }
 
@@ -335,24 +340,56 @@ impl TerminalPane {
     pub fn selection_begin(&mut self, row: u16, col: u16) {
         self.sel_anchor = Some((row, col));
         self.sel_head = Some((row, col));
+        self.sel_active = false;
     }
 
     pub fn selection_update(&mut self, row: u16, col: u16) {
         if self.sel_anchor.is_some() {
             self.sel_head = Some((row, col));
+            if self.sel_anchor != self.sel_head {
+                self.sel_active = true;
+            }
         }
     }
 
     pub fn selection_clear(&mut self) {
         self.sel_anchor = None;
         self.sel_head = None;
+        self.sel_active = false;
     }
 
     pub fn has_selection(&self) -> bool {
-        self.sel_anchor.is_some() && self.sel_head.is_some()
+        self.sel_active && self.sel_anchor.is_some() && self.sel_head.is_some()
+    }
+
+    /// Select a word around the clicked cell (double-click).
+    pub fn select_word(&mut self, row: u16, col: u16) {
+        match word_bounds(self.parser.screen(), row, col) {
+            Some((row, start, end)) => {
+                self.sel_anchor = Some((row, start));
+                self.sel_head = Some((row, end));
+                self.sel_active = true;
+            }
+            None => self.selection_clear(),
+        }
+    }
+
+    /// Select the whole text line under the clicked row (triple-click).
+    pub fn select_line(&mut self, row: u16) {
+        match line_bounds(self.parser.screen(), row) {
+            Some((row, end)) => {
+                self.sel_anchor = Some((row, 0));
+                self.sel_head = Some((row, end));
+                self.sel_active = true;
+            }
+            None => self.selection_clear(),
+        }
     }
 
     fn selection_range(&self) -> Option<(u16, u16, u16, u16)> {
+        if !self.sel_active {
+            return None;
+        }
         let (ar, ac) = self.sel_anchor?;
         let (hr, hc) = self.sel_head?;
         let (rows, cols) = self.parser.screen().size();
@@ -371,9 +408,6 @@ impl TerminalPane {
     pub fn selection_text(&self) -> Option<String> {
         let (sr, sc, er, ec) = self.selection_range()?;
         let (_, cols) = self.parser.screen().size();
-        if (sr, sc) == (er, ec) {
-            return None;
-        }
         let end_col = (ec + 1).min(cols);
         let text = self.parser.screen().contents_between(sr, sc, er, end_col);
         let cleaned: Vec<String> = text
@@ -388,6 +422,7 @@ impl TerminalPane {
         let (rows, cols) = self.parser.screen().size();
         self.sel_anchor = Some((0, 0));
         self.sel_head = Some((rows.saturating_sub(1), cols.saturating_sub(1)));
+        self.sel_active = true;
     }
 
     // ---- mouse reporting to programs inside the terminal -------------------
@@ -555,6 +590,81 @@ impl Drop for TerminalPane {
     }
 }
 
+fn cell_char(screen: &vt100::Screen, row: u16, col: u16) -> Option<char> {
+    let cell = screen.cell(row, col)?;
+    if cell.is_wide_continuation() {
+        return None;
+    }
+    cell.contents().chars().next()
+}
+
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+fn word_bounds(screen: &vt100::Screen, row: u16, col: u16) -> Option<(u16, u16, u16)> {
+    let (rows, cols) = screen.size();
+    if rows == 0 || cols == 0 {
+        return None;
+    }
+    let row = row.min(rows - 1);
+    let mut col = col.min(cols - 1);
+    if screen
+        .cell(row, col)
+        .map(|c| c.is_wide_continuation())
+        .unwrap_or(false)
+        && col > 0
+    {
+        col -= 1;
+    }
+    let ch = cell_char(screen, row, col)?;
+    if ch.is_whitespace() {
+        return None;
+    }
+    let word = is_word_char(ch);
+    let matches = |c: char| if word { is_word_char(c) } else { !c.is_whitespace() };
+    let mut start = col;
+    while start > 0 {
+        let prev = start - 1;
+        let Some(c) = cell_char(screen, row, prev) else { break };
+        if !matches(c) {
+            break;
+        }
+        start = prev;
+    }
+    let mut end = col;
+    while end + 1 < cols {
+        let next = end + 1;
+        let Some(c) = cell_char(screen, row, next) else { break };
+        if !matches(c) {
+            break;
+        }
+        end = next;
+    }
+    Some((row, start, end))
+}
+
+fn line_bounds(screen: &vt100::Screen, row: u16) -> Option<(u16, u16)> {
+    let (rows, cols) = screen.size();
+    if rows == 0 || cols == 0 {
+        return None;
+    }
+    let row = row.min(rows - 1);
+    let mut last = None;
+    for col in 0..cols {
+        let Some(cell) = screen.cell(row, col) else {
+            continue;
+        };
+        if cell.is_wide_continuation() {
+            continue;
+        }
+        if cell.contents().chars().any(|c| !c.is_whitespace()) {
+            last = Some(col);
+        }
+    }
+    last.map(|end| (row, end))
+}
+
 fn button_code(b: MouseButton) -> u8 {
     match b {
         MouseButton::Left => 0,
@@ -704,5 +814,19 @@ mod tests {
         assert_eq!(encode_key(&key(KeyCode::Up, KeyModifiers::NONE), true).unwrap(), b"\x1bOA");
         assert_eq!(encode_key(&key(KeyCode::Up, KeyModifiers::CONTROL), false).unwrap(), b"\x1b[1;5A");
         assert_eq!(encode_key(&key(KeyCode::F(5), KeyModifiers::NONE), false).unwrap(), b"\x1b[15~");
+    }
+
+    #[test]
+    fn finds_word_and_line_bounds() {
+        let mut parser = vt100::Parser::new(4, 20, 0);
+        parser.process(b"  hello world   \r\nsecond line\r\nx\r\n");
+        let screen = parser.screen();
+        assert_eq!(word_bounds(screen, 0, 5), Some((0, 2, 6)));
+        assert_eq!(word_bounds(screen, 0, 9), Some((0, 8, 12)));
+        assert_eq!(word_bounds(screen, 0, 1), None);
+        assert_eq!(line_bounds(screen, 0), Some((0, 12)));
+        assert_eq!(line_bounds(screen, 1), Some((1, 10)));
+        assert_eq!(line_bounds(screen, 2), Some((2, 0)));
+        assert_eq!(line_bounds(screen, 3), None);
     }
 }
