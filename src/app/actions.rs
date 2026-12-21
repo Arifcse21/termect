@@ -115,6 +115,7 @@ impl App {
             Action::Palette => self.open_palette(),
             Action::Menu => self.open_menu(None),
             Action::About => {
+                self.modal_text.reset();
                 self.modal = Modal::Message {
                     title: "About Termect".into(),
                     body: about_body(),
@@ -891,6 +892,20 @@ impl App {
             Some(t) if !t.is_empty() => self.copy_text_to_clipboard(&t),
             _ => self.toast_err("Nothing selected — drag the mouse over terminal text first"),
         }
+    }
+
+    /// Copy selected text from a Message modal (About, errors, etc.). Returns
+    /// true when there was a non-empty selection to copy.
+    pub fn copy_modal_selection(&mut self) -> bool {
+        let Some(sel) = self.modal_text.selection else {
+            return false;
+        };
+        let text = super::selected_text(&self.modal_text.lines, sel);
+        if text.is_empty() {
+            return false;
+        }
+        self.copy_text_to_clipboard(&text);
+        true
     }
 
     pub fn paste_clipboard(&mut self) {

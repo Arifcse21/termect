@@ -581,6 +581,78 @@ pub enum FileBtn {
 pub enum Drag {
     Select,
     AppMouse,
+    ModalSelect,
+}
+
+/// Anchor/focus cells for selecting text inside a Message modal. Both
+/// endpoints are inclusive character indices within their wrapped lines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextSelection {
+    pub anchor_line: usize,
+    pub anchor_col: usize,
+    pub focus_line: usize,
+    pub focus_col: usize,
+}
+
+impl TextSelection {
+    pub fn ordered(&self) -> ((usize, usize), (usize, usize)) {
+        let a = (self.anchor_line, self.anchor_col);
+        let b = (self.focus_line, self.focus_col);
+        if a <= b { (a, b) } else { (b, a) }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.anchor_line == self.focus_line && self.anchor_col == self.focus_col
+    }
+}
+
+/// Layout and selection state for selectable Message modal text.
+#[derive(Clone, Debug, Default)]
+pub struct ModalTextState {
+    pub lines: Vec<String>,
+    pub rect: Rect,
+    pub selection: Option<TextSelection>,
+}
+
+impl ModalTextState {
+    pub fn reset(&mut self) {
+        self.lines.clear();
+        self.rect = Rect::default();
+        self.selection = None;
+    }
+}
+
+/// Extract selected modal text. Selection endpoints are inclusive cells, so
+/// dragging from the first to the last character of an address selects the
+/// whole address.
+pub fn selected_text(lines: &[String], sel: TextSelection) -> String {
+    let ((start_line, start_col), (end_line, end_col)) = sel.ordered();
+    let mut out = String::new();
+    for line_idx in start_line..=end_line {
+        let Some(line) = lines.get(line_idx) else {
+            break;
+        };
+        let chars: Vec<char> = line.chars().collect();
+        if !chars.is_empty() {
+            let from = if line_idx == start_line {
+                start_col.min(chars.len() - 1)
+            } else {
+                0
+            };
+            let to = if line_idx == end_line {
+                end_col.min(chars.len() - 1)
+            } else {
+                chars.len() - 1
+            };
+            if from <= to {
+                out.extend(&chars[from..=to]);
+            }
+        }
+        if line_idx != end_line {
+            out.push('\n');
+        }
+    }
+    out
 }
 
 /// Last terminal click used to detect double/triple clicks at the same cell.
@@ -634,6 +706,7 @@ pub struct App {
     pub next_job_id: u64,
 
     pub modal: Modal,
+    pub modal_text: ModalTextState,
     pub palette: Palette,
     pub menu_open: Option<usize>,
     pub menu_sel: usize,
@@ -698,6 +771,7 @@ impl App {
             jobs: Vec::new(),
             next_job_id: 1,
             modal: Modal::None,
+            modal_text: ModalTextState::default(),
             palette: Palette::default(),
             menu_open: None,
             menu_sel: 0,
@@ -765,6 +839,7 @@ impl App {
     }
 
     pub fn message(&mut self, title: &str, body: impl Into<String>, error: bool) {
+        self.modal_text.reset();
         self.modal = Modal::Message {
             title: title.to_string(),
             body: body.into(),
@@ -1080,6 +1155,9 @@ impl App {
         self.poll_update_check();
         self.normalize_focus();
         self.auto_lock_vault_if_idle();
+        if !matches!(self.modal, Modal::Message { .. }) {
+            self.modal_text.reset();
+        }
         if let Some(t) = &self.toast {
             let ttl = if t.error { 8 } else { 5 };
             if t.at.elapsed() > Duration::from_secs(ttl) {
@@ -1269,6 +1347,36 @@ mod tests {
         assert!(!vault_idle_expired(true, Duration::from_secs(15 * 60 - 1)));
         assert!(vault_idle_expired(true, Duration::from_secs(15 * 60)));
         assert!(!vault_idle_expired(false, Duration::from_secs(60 * 60)));
+    }
+
+    #[test]
+    fn extracts_modal_selection_text_in_both_directions() {
+        let lines = vec![
+            "Donate (Solana): A8qJ".to_string(),
+            "second line".to_string(),
+        ];
+        let forward = TextSelection {
+            anchor_line: 0,
+            anchor_col: 17,
+            focus_line: 0,
+            focus_col: 19,
+        };
+        assert_eq!(selected_text(&lines, forward), "A8q");
+
+        let reversed = TextSelection {
+            anchor_line: 1,
+            anchor_col: 5,
+            focus_line: 0,
+            focus_col: 0,
+        };
+        assert_eq!(selected_text(&lines, reversed), "Donate (Solana): A8qJ\nsecond");
+        assert!(TextSelection {
+            anchor_line: 0,
+            anchor_col: 3,
+            focus_line: 0,
+            focus_col: 3,
+        }
+        .is_empty());
     }
 
     #[test]

@@ -4,12 +4,13 @@ use ratatui::crossterm::event::{
     KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use ratatui::layout::Rect;
+use unicode_width::UnicodeWidthChar;
 
 use crate::input::{chord_from_event, Action};
 use crate::menu;
 use crate::term::encode_key;
 use super::{
-    App, Drag, Focus, FormKind, FormState, Hit, Modal, TerminalClick,
+    App, Drag, Focus, FormKind, FormState, Hit, Modal, TerminalClick, TextSelection,
 };
 
 fn in_rect(r: Rect, col: u16, row: u16) -> bool {
@@ -264,11 +265,17 @@ impl App {
     }
 
     fn handle_info_key(&mut self, key: KeyEvent) {
+        let chord = chord_from_event(&key);
+        let is_copy = self.keymap.lookup(&chord) == Some(Action::Copy);
+        if (is_copy || collapsed_copy_shortcut(&key)) && self.copy_modal_selection() {
+            return;
+        }
         if matches!(
             key.code,
             KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') | KeyCode::Char(' ') | KeyCode::Char('?')
         ) {
             self.modal = Modal::None;
+            self.modal_text.reset();
         }
     }
 
@@ -572,23 +579,48 @@ impl App {
                     return;
                 }
                 if overlay {
+                    if btn == MouseButton::Left
+                        && matches!(self.modal, Modal::Message { .. })
+                        && self.begin_modal_selection(col, row)
+                    {
+                        return;
+                    }
                     return;
                 }
                 self.terminal_mouse_down(col, row, &m);
             }
             MouseEventKind::Drag(_) => {
+                if self.drag == Some(Drag::ModalSelect) {
+                    if matches!(m.kind, MouseEventKind::Drag(MouseButton::Left)) {
+                        self.update_modal_selection(col, row);
+                    }
+                    return;
+                }
                 if overlay || self.menu_open.is_some() {
                     return;
                 }
                 self.terminal_mouse_drag(col, row, &m);
             }
             MouseEventKind::Up(_) => {
+                if self.drag == Some(Drag::ModalSelect) {
+                    self.drag = None;
+                    if let Some(sel) = self.modal_text.selection {
+                        if !sel.is_empty() {
+                            self.copy_modal_selection();
+                        }
+                    }
+                    return;
+                }
                 if overlay || self.menu_open.is_some() {
                     return;
                 }
                 self.terminal_mouse_up(&m);
             }
             MouseEventKind::Moved => {
+                if self.drag == Some(Drag::ModalSelect) {
+                    self.update_modal_selection(col, row);
+                    return;
+                }
                 if overlay || self.menu_open.is_some() {
                     return;
                 }
@@ -843,6 +875,61 @@ impl App {
         }
     }
 
+    // ---- selectable Message modal text -------------------------------------
+
+    fn modal_cell_at(&self, col: u16, row: u16) -> Option<(usize, usize)> {
+        if !matches!(self.modal, Modal::Message { .. }) {
+            return None;
+        }
+        let r = self.modal_text.rect;
+        if !in_rect(r, col, row) {
+            return None;
+        }
+        let line_idx = (row - r.y) as usize;
+        let line = self.modal_text.lines.get(line_idx)?;
+        let rel_col = col.saturating_sub(r.x);
+        let mut width = 0u16;
+        let mut char_idx = line.chars().count().saturating_sub(1);
+        for (i, ch) in line.chars().enumerate() {
+            let cw = UnicodeWidthChar::width(ch).unwrap_or(0) as u16;
+            if rel_col < width.saturating_add(cw) {
+                char_idx = i;
+                break;
+            }
+            width = width.saturating_add(cw);
+        }
+        Some((line_idx, char_idx))
+    }
+
+    fn begin_modal_selection(&mut self, col: u16, row: u16) -> bool {
+        let Some((line, c)) = self.modal_cell_at(col, row) else {
+            return false;
+        };
+        self.modal_text.selection = Some(TextSelection {
+            anchor_line: line,
+            anchor_col: c,
+            focus_line: line,
+            focus_col: c,
+        });
+        self.drag = Some(Drag::ModalSelect);
+        true
+    }
+
+    fn update_modal_selection(&mut self, col: u16, row: u16) {
+        let r = self.modal_text.rect;
+        if r.width == 0 || r.height == 0 {
+            return;
+        }
+        let clamped_col = col.clamp(r.x, r.x + r.width - 1);
+        let clamped_row = row.clamp(r.y, r.y + r.height - 1);
+        if let Some((line, c)) = self.modal_cell_at(clamped_col, clamped_row) {
+            if let Some(sel) = &mut self.modal_text.selection {
+                sel.focus_line = line;
+                sel.focus_col = c;
+            }
+        }
+    }
+
     fn terminal_mouse_down(&mut self, col: u16, row: u16, m: &MouseEvent) {
         // Clicking anywhere outside a sidebar row clears folder selection so
         // "New session" does not keep inheriting that folder.
@@ -937,6 +1024,7 @@ impl App {
                         tab.pane.write_input(&bytes);
                     }
                 }
+                Drag::ModalSelect => {}
             }
             drag == Drag::Select && tab.pane.has_selection()
         };
@@ -962,6 +1050,7 @@ impl App {
                     }
                 }
             }
+            Some(Drag::ModalSelect) => {}
             None => {}
         }
     }

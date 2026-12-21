@@ -1,8 +1,9 @@
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::Frame;
+use unicode_width::UnicodeWidthChar;
 
-use crate::app::{App, Confirm, FormState, Hit, JobState, Modal};
+use crate::app::{App, Confirm, FormState, Hit, JobState, Modal, ModalTextState};
 use crate::input::Action;
 use crate::sftp::TransferKind;
 use crate::theme::Theme;
@@ -23,7 +24,16 @@ pub fn render(app: &mut App, f: &mut Frame, area: Rect, theme: &Theme) {
         Modal::None => {}
         Modal::Help => render_help(app, f, area, theme, &mut hits),
         Modal::Message { title, body, error } => {
-            render_message(f, area, title, body, *error, theme, &mut hits)
+            render_message(
+                f,
+                area,
+                title,
+                body,
+                *error,
+                theme,
+                &mut hits,
+                &mut app.modal_text,
+            )
         }
         Modal::Confirm(c) => render_confirm(f, area, c, theme, &mut hits),
         Modal::Update(info) => render_update(f, area, info, theme, &mut hits),
@@ -221,6 +231,40 @@ fn render_help(app: &App, f: &mut Frame, area: Rect, theme: &Theme, hits: &mut V
 // Message
 // ---------------------------------------------------------------------------
 
+fn draw_message_line(
+    buf: &mut ratatui::buffer::Buffer,
+    x: u16,
+    y: u16,
+    max_w: u16,
+    line: &str,
+    base: Style,
+    selected: Style,
+    sel_range: Option<(usize, usize)>,
+) {
+    if max_w == 0 {
+        return;
+    }
+    let end_x = x.saturating_add(max_w);
+    let mut cur_x = x;
+    for (i, ch) in line.chars().enumerate() {
+        if cur_x >= end_x {
+            break;
+        }
+        let cw = UnicodeWidthChar::width(ch).unwrap_or(0) as u16;
+        if cw == 0 {
+            continue;
+        }
+        let style = match sel_range {
+            Some((from, to)) if i >= from && i <= to => selected,
+            _ => base,
+        };
+        let mut bytes = [0u8; 4];
+        let glyph = ch.encode_utf8(&mut bytes);
+        put(buf, cur_x, y, end_x.saturating_sub(cur_x), glyph, style);
+        cur_x = cur_x.saturating_add(cw);
+    }
+}
+
 fn render_message(
     f: &mut Frame,
     area: Rect,
@@ -229,6 +273,7 @@ fn render_message(
     error: bool,
     theme: &Theme,
     hits: &mut Vec<(Rect, Hit)>,
+    text_state: &mut ModalTextState,
 ) {
     let w = 70u16
         .min(area.width.saturating_sub(4).max(20.min(area.width)))
@@ -246,21 +291,49 @@ fn render_message(
     if inner.width < 8 || inner.height < 2 {
         return;
     }
-    let buf = f.buffer_mut();
     let max_body = inner.height.saturating_sub(3) as usize;
+    let pad_x = 1.min(inner.width);
+    let body_x = inner.x + pad_x;
+    let body_w = inner.width.saturating_sub(pad_x + 1);
+    text_state.lines = body_lines.into_iter().take(max_body).collect();
+    text_state.rect = Rect::new(body_x, inner.y, body_w, text_state.lines.len() as u16);
+
     let body_style = Style::default()
         .bg(theme.menu_bg)
         .fg(if error { theme.fg } else { theme.menu_fg });
-    for (i, line) in body_lines.iter().take(max_body).enumerate() {
+    let selected_style = Style::default()
+        .bg(theme.selection_bg)
+        .fg(theme.selection_fg);
+    let selection = text_state.selection;
+    let buf = f.buffer_mut();
+    for (i, line) in text_state.lines.iter().enumerate() {
         let y = inner.y + i as u16;
-        let pad_x = 1.min(inner.width);
-        put(
+        let char_count = line.chars().count();
+        let sel_range = selection.and_then(|sel| {
+            if char_count == 0 {
+                return None;
+            }
+            let ((sl, sc), (el, ec)) = sel.ordered();
+            if i < sl || i > el {
+                return None;
+            }
+            let from = if i == sl { sc.min(char_count - 1) } else { 0 };
+            let to = if i == el {
+                ec.min(char_count - 1)
+            } else {
+                char_count - 1
+            };
+            (from <= to).then_some((from, to))
+        });
+        draw_message_line(
             buf,
-            inner.x + pad_x,
+            body_x,
             y,
-            inner.width.saturating_sub(pad_x + 1),
+            body_w,
             line,
             body_style,
+            selected_style,
+            sel_range,
         );
     }
     if inner.height >= 3 {
@@ -274,12 +347,17 @@ fn render_message(
             hits.push((br, Hit::ModalButton(0)));
         }
         if inner.width > 36 {
+            let hint = if inner.width > 50 {
+                "Drag to select · Esc / Enter closes"
+            } else {
+                "Esc / Enter closes"
+            };
             put_right(
                 buf,
                 inner.right().saturating_sub(1),
                 by,
                 inner.width / 2,
-                "Esc / Enter closes",
+                hint,
                 Style::default().bg(theme.menu_bg).fg(theme.dim),
             );
         }
