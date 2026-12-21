@@ -38,8 +38,20 @@ pub struct Menu {
     pub action: Option<Action>,
 }
 
-/// Build the full menu bar. Rebuilt on demand so dynamic labels stay in sync.
+/// Build the full menu bar for a locked/missing vault. Rebuilt on demand so
+/// dynamic labels stay in sync.
 pub fn menus() -> Vec<Menu> {
+    menus_for(false)
+}
+
+/// Build the full menu bar, showing the vault action that applies to the
+/// current vault state (Unlock when locked, Lock when unlocked).
+pub fn menus_for(vault_unlocked: bool) -> Vec<Menu> {
+    let vault_item = if vault_unlocked {
+        MenuItem::item("Lock password vault", "", Action::LockVault)
+    } else {
+        MenuItem::item("Unlock password vault…", "", Action::UnlockVault)
+    };
     let session = Menu {
         title: "Session",
         items: vec![
@@ -56,11 +68,10 @@ pub fn menus() -> Vec<Menu> {
             MenuItem::item("Tunnels manager…", "F4", Action::Tunnels),
             MenuItem::item("New tunnel…", "", Action::NewTunnel),
             MenuItem::sep(),
-            MenuItem::item("Unlock password vault…", "", Action::UnlockVault),
-            MenuItem::item("Lock password vault", "", Action::LockVault),
+            vault_item,
             MenuItem::item("Change vault password…", "", Action::SetMasterPassword),
             MenuItem::sep(),
-            MenuItem::item("Quit Termect", "Ctrl+Shift+Q", Action::Quit),
+            MenuItem::item("Quit Termect", "Alt+Q", Action::Quit),
         ],
         action: None,
     };
@@ -228,5 +239,18 @@ mod tests {
         let about = menus.iter().find(|m| m.title == "About").expect("About menu");
         assert_eq!(about.action, Some(Action::About));
         assert!(about.items.is_empty());
+    }
+
+    #[test]
+    fn session_menu_shows_only_the_applicable_vault_action() {
+        let locked = menus_for(false);
+        let session = locked.iter().find(|m| m.title == "Session").expect("Session menu");
+        assert!(session.items.iter().any(|it| it.action == Some(Action::UnlockVault)));
+        assert!(session.items.iter().all(|it| it.action != Some(Action::LockVault)));
+
+        let unlocked = menus_for(true);
+        let session = unlocked.iter().find(|m| m.title == "Session").expect("Session menu");
+        assert!(session.items.iter().any(|it| it.action == Some(Action::LockVault)));
+        assert!(session.items.iter().all(|it| it.action != Some(Action::UnlockVault)));
     }
 }

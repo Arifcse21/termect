@@ -2,6 +2,7 @@
 //! drawing so keyboard and mouse stay in sync.
 
 mod files;
+mod matrix;
 mod menu;
 mod modal;
 mod palette;
@@ -31,6 +32,19 @@ pub fn draw(app: &mut App, f: &mut Frame) {
     if area.width == 0 || area.height == 0 {
         return;
     }
+
+    // The idle matrix rain is a local screensaver overlay; it covers the whole
+    // display and does not depend on any connected SSH/SFTP server.
+    if app.matrix_rain.is_some() {
+        app.hits.clear();
+        app.overlay_hit_start = 0;
+        app.cursor_override = None;
+        if let Some(rain) = app.matrix_rain.as_mut() {
+            matrix::render(rain, f, area);
+        }
+        return;
+    }
+
     f.buffer_mut()
         .set_style(area, Style::default().bg(theme.bg).fg(theme.fg));
 

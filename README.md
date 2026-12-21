@@ -46,6 +46,20 @@ logging, multi-exec broadcast and more.
   Ctrl+Shift+R reconnect. Stored passwords are injected via `SSH_ASKPASS`; the
   password never appears on the command line. Sessions in the same run share one
   connection using `ControlMaster=auto` / `ControlPath` / `ControlPersist`.
+- **Live server stats** — when the active tab is SSH or SFTP, the status bar shows
+  that server's 1-minute load, RAM usage, `/` disk usage and server time, refreshed
+  every 2 seconds over the shared SSH connection. Local and tool tabs keep showing
+  the local machine's stats.
+- **Update check** — on every startup Termect checks GitHub Releases for a newer
+  version and shows an Update/Cancel modal with the current and latest versions.
+  Choosing Update opens a new local tab that runs
+  `curl -fsSl termect.arifcse21.com/install | sh` with `TERMECT_INSTALL_DIR` set to
+  the current binary's directory, replacing that binary in place while keeping your
+  config, sessions and vault.
+- **Idle matrix rain** — after 5 minutes without keyboard or mouse activity,
+  Termect displays a full-screen matrix rain animation rendered locally by Termect
+  itself (never on the connected SSH/SFTP server). Any key, click, paste or resize
+  dismisses it and returns to the previous view.
 - **SFTP browser (F3)** — side panel bound to the active SSH/SFTP tab: browse,
   upload local files/folders, download, mkdir, rename, delete (confirmed),
   toggle hidden files, refresh (F5). Uses the system `sftp` client in batch mode
@@ -93,7 +107,7 @@ logging, multi-exec broadcast and more.
 - **Multi-exec** — Ctrl+Shift+M broadcasts keystrokes to all open terminal tabs.
 - **Session logging** — Ctrl+Shift+L records terminal output to the log directory.
 - **Customizable** — themes (`midnight`, `nord`, `gruvbox`, `dracula`, `solarized`,
-  `mono`, `light`), remappable keybindings, configurable panel widths and scrollback.
+  `matrix`, `mono`, `light`), remappable keybindings, configurable panel widths and scrollback.
 
 External programs used when the matching session kind is opened: `telnet`,
 `picocom`/`screen`/`minicom` (serial), `xfreerdp3`/`xfreerdp`/`wlfreerdp3`/`wlfreerdp` (RDP),
@@ -222,7 +236,7 @@ Default bindings (also shown in F1 help and the menus):
 | Reconnect tab | `Ctrl+Shift+R` |
 | Next / previous tab | `Ctrl+Tab` / `Ctrl+Shift+Tab`, `Alt+Left` / `Alt+Right` |
 | Select tab 1–9 | `Alt+1` … `Alt+9` |
-| Quit | `Ctrl+Shift+Q` |
+| Quit | `Alt+Q` |
 | Copy selection | `Ctrl+Shift+C` |
 | Paste from clipboard | `Ctrl+Shift+V` |
 | Clear scrollback | `Ctrl+Shift+K` |
@@ -279,7 +293,7 @@ Other environment variables:
 `config.toml` is created with defaults on save; all fields are optional:
 
 ```toml
-theme = "midnight"          # midnight | nord | gruvbox | dracula | solarized | mono | light
+theme = "midnight"          # midnight | nord | gruvbox | dracula | solarized | matrix | mono | light
 scrollback = 10000
 mouse = true
 sidebar = true
@@ -339,7 +353,9 @@ timestamps = false
   profile or the default AWS credential chain.
 - The vault starts locked on each run and is unlocked only for that run; use
   Session ▸ Unlock password vault (or click the `VAULT:LOCKED` status badge) to
-  open it, and Session ▸ Lock password vault to drop the key. Opening a session
+  open it. When unlocked, that menu item becomes Lock password vault and clicking
+  the `VAULT:OPEN` badge locks it. An unlocked vault also locks automatically
+  after 15 minutes without keyboard, mouse or paste activity. Opening a session
   that uses a stored password or saving a new one while locked prompts for the
   master password. If the vault does not exist, Unlock/Change vault password
   creates it. Entering a password in a session form switches Auth to password

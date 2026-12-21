@@ -14,7 +14,7 @@ pub fn render_bar(app: &mut App, f: &mut Frame, rect: Rect, theme: &Theme) {
     if rect.width == 0 || rect.height == 0 {
         return;
     }
-    let menus = menu::menus();
+    let menus = menu::menus_for(app.vault.is_unlocked());
     let mut hits: Vec<(Rect, Hit)> = Vec::new();
     let buf = f.buffer_mut();
     let bar_style = Style::default().bg(theme.menu_bg).fg(theme.menu_fg);
@@ -72,7 +72,7 @@ pub fn render_dropdown(
     mi: usize,
     theme: &Theme,
 ) {
-    let menus = menu::menus();
+    let menus = menu::menus_for(app.vault.is_unlocked());
     let Some(menu) = menus.get(mi) else { return };
     let items = &menu.items;
 

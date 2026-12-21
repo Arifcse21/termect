@@ -342,6 +342,10 @@ fn normalize_chord(code: KeyCode, mods: KeyModifiers) -> Chord {
     let mut mods = mods & (KeyModifiers::CONTROL | KeyModifiers::SHIFT | KeyModifiers::ALT);
     if let KeyCode::Char(c) = code {
         if c.is_uppercase() {
+            // Some terminals report Shift+letter as an uppercase character
+            // while dropping the SHIFT modifier (notably in CSI-u reports).
+            // Treat it like the equivalent shifted key chord.
+            mods |= KeyModifiers::SHIFT;
             code = KeyCode::Char(c.to_ascii_lowercase());
         }
     }
@@ -612,6 +616,21 @@ mod tests {
         let c = parse_chord("shift+tab").unwrap();
         assert_eq!(c, chord_from_event(&KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT)));
         assert!(parse_chord("hyper+x").is_none());
+    }
+
+    #[test]
+    fn uppercase_character_implies_shift_for_control_shortcuts() {
+        let cfg = Config::default();
+        let km = Keymap::from_config(&cfg);
+        let chord = chord_from_event(&KeyEvent::new(
+            KeyCode::Char('C'),
+            KeyModifiers::CONTROL,
+        ));
+        assert_eq!(chord, parse_chord("ctrl+shift+c").unwrap());
+        assert_eq!(km.lookup(&chord), Some(Action::Copy));
+
+        let ctrl_c = chord_from_event(&KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+        assert_eq!(km.lookup(&ctrl_c), None);
     }
 
     #[test]

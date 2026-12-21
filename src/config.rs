@@ -105,7 +105,7 @@ pub fn default_keybindings() -> BTreeMap<String, String> {
         ("ctrl+shift+n", "new-session"),
         ("ctrl+shift+o", "quick-connect"),
         ("ctrl+shift+w", "close-tab"),
-        ("ctrl+shift+q", "quit"),
+        ("alt+q", "quit"),
         ("ctrl+shift+e", "toggle-sidebar"),
         ("ctrl+shift+f", "toggle-files"),
         ("ctrl+shift+m", "toggle-multi"),
@@ -170,6 +170,20 @@ pub fn default_keybindings() -> BTreeMap<String, String> {
     map
 }
 
+fn migrate_keybindings(bindings: &mut BTreeMap<String, String>) {
+    // Ctrl+Shift+Q is intercepted by many terminal emulators to close the
+    // outer terminal window. Drop the legacy default so Alt+Q takes over;
+    // preserve the key if the user rebound it to a different action.
+    const LEGACY_QUIT: &str = "ctrl+shift+q";
+    if bindings
+        .get(LEGACY_QUIT)
+        .map(|v| v.trim() == "quit")
+        .unwrap_or(false)
+    {
+        bindings.remove(LEGACY_QUIT);
+    }
+}
+
 impl Config {
     pub fn path() -> PathBuf {
         util::config_dir().join("config.toml")
@@ -180,6 +194,7 @@ impl Config {
             Ok(s) => toml::from_str(&s).unwrap_or_default(),
             Err(_) => Config::default(),
         };
+        migrate_keybindings(&mut cfg.keybindings);
         for (k, v) in default_keybindings() {
             cfg.keybindings.entry(k).or_insert(v);
         }
@@ -201,5 +216,30 @@ impl Config {
 
     pub fn log_dir(&self) -> PathBuf {
         util::expand_tilde(&self.logging.dir)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_quit_shortcut_is_alt_q() {
+        let defaults = default_keybindings();
+        assert_eq!(defaults.get("alt+q").map(String::as_str), Some("quit"));
+        assert!(!defaults.contains_key("ctrl+shift+q"));
+    }
+
+    #[test]
+    fn legacy_quit_shortcut_is_migrated() {
+        let mut bindings = BTreeMap::new();
+        bindings.insert("ctrl+shift+q".to_string(), "quit".to_string());
+        migrate_keybindings(&mut bindings);
+        assert!(!bindings.contains_key("ctrl+shift+q"));
+
+        let mut custom = BTreeMap::new();
+        custom.insert("ctrl+shift+q".to_string(), "copy".to_string());
+        migrate_keybindings(&mut custom);
+        assert_eq!(custom.get("ctrl+shift+q").map(String::as_str), Some("copy"));
     }
 }

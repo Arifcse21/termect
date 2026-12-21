@@ -45,6 +45,21 @@ pub struct TerminalPane {
     pub total_bytes: u64,
 }
 
+/// Apply inherited-variable removals first, then explicit environment values so
+/// session-specific values such as SSH askpass settings are not stripped.
+fn apply_spawn_env(
+    cmd: &mut CommandBuilder,
+    envs: &[(String, String)],
+    env_remove: &[String],
+) {
+    for k in env_remove {
+        cmd.env_remove(k);
+    }
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+}
+
 impl TerminalPane {
     pub fn spawn(
         argv: &[String],
@@ -72,12 +87,7 @@ impl TerminalPane {
         cmd.env("COLORTERM", "truecolor");
         cmd.env("TERMECT", "1");
         cmd.env("TERM_PROGRAM", "termect");
-        for (k, v) in envs {
-            cmd.env(k, v);
-        }
-        for k in env_remove {
-            cmd.env_remove(k);
-        }
+        apply_spawn_env(&mut cmd, envs, env_remove);
         if let Some(dir) = cwd {
             if !dir.is_empty() {
                 let p = crate::util::expand_tilde(dir);
@@ -799,6 +809,45 @@ pub fn encode_key(key: &KeyEvent, app_cursor: bool) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spawn_env_removal_precedes_explicit_askpass_env() {
+        let mut cmd = CommandBuilder::new("ssh");
+        cmd.env("SSH_ASKPASS", "/inherited/askpass");
+        cmd.env("SSH_ASKPASS_REQUIRE", "never");
+        cmd.env("TERMECT_ASKPASS_SECRET", "inherited");
+        apply_spawn_env(
+            &mut cmd,
+            &[
+                ("SSH_ASKPASS".into(), "/termect".into()),
+                ("SSH_ASKPASS_REQUIRE".into(), "force".into()),
+                ("TERMECT_ASKPASS_SECRET".into(), "vault-secret".into()),
+            ],
+            &[
+                "SSH_ASKPASS".into(),
+                "SSH_ASKPASS_REQUIRE".into(),
+                "TERMECT_ASKPASS_SECRET".into(),
+            ],
+        );
+        assert_eq!(cmd.get_env("SSH_ASKPASS").and_then(|v| v.to_str()), Some("/termect"));
+        assert_eq!(
+            cmd.get_env("SSH_ASKPASS_REQUIRE").and_then(|v| v.to_str()),
+            Some("force")
+        );
+        assert_eq!(
+            cmd.get_env("TERMECT_ASKPASS_SECRET").and_then(|v| v.to_str()),
+            Some("vault-secret")
+        );
+
+        let mut local = CommandBuilder::new("sh");
+        local.env("SSH_ASKPASS", "/inherited/askpass");
+        apply_spawn_env(
+            &mut local,
+            &[],
+            &["SSH_ASKPASS".into(), "SSH_ASKPASS_REQUIRE".into(), "TERMECT_ASKPASS_SECRET".into()],
+        );
+        assert!(local.get_env("SSH_ASKPASS").is_none());
+    }
 
     fn key(code: KeyCode, mods: KeyModifiers) -> KeyEvent {
         KeyEvent::new(code, mods)

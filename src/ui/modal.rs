@@ -26,6 +26,7 @@ pub fn render(app: &mut App, f: &mut Frame, area: Rect, theme: &Theme) {
             render_message(f, area, title, body, *error, theme, &mut hits)
         }
         Modal::Confirm(c) => render_confirm(f, area, c, theme, &mut hits),
+        Modal::Update(info) => render_update(f, area, info, theme, &mut hits),
         Modal::Tunnels => render_tunnels(app, f, area, theme, &mut hits),
         Modal::Transfers => render_transfers(app, f, area, theme, &mut hits),
         Modal::Form(form) => render_form(f, area, form, theme, &mut hits, &mut cursor),
@@ -345,6 +346,82 @@ fn render_confirm(
             bx = r2.right().saturating_add(1);
         }
         let hint = "y confirm · n cancel";
+        let hint_w = inner.right().saturating_sub(1).saturating_sub(bx);
+        if hint_w > 10 {
+            put_right(
+                buf,
+                inner.right().saturating_sub(1),
+                by,
+                hint_w,
+                hint,
+                Style::default().bg(theme.menu_bg).fg(theme.dim),
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Update available
+// ---------------------------------------------------------------------------
+
+fn render_update(
+    f: &mut Frame,
+    area: Rect,
+    info: &crate::update::UpdateInfo,
+    theme: &Theme,
+    hits: &mut Vec<(Rect, Hit)>,
+) {
+    let w = 76u16
+        .min(area.width.saturating_sub(4).max(20.min(area.width)))
+        .min(area.width)
+        .max(20.min(area.width));
+    let wrap_w = w.saturating_sub(6).max(10) as usize;
+    let install_dir = crate::update::current_install_dir();
+    let body = crate::update::update_body(info, install_dir.as_deref());
+    let body_lines = wrap_text(&body, wrap_w);
+    let want_h = (body_lines.len() as u16).saturating_add(7);
+    let h = want_h
+        .min(area.height.saturating_sub(2).max(6.min(area.height)))
+        .max(6.min(area.height));
+    let rect = centered(area, w, h);
+    let inner = popup_frame(f, rect, "Update available", theme.info, theme);
+    if inner.width < 10 || inner.height < 2 {
+        return;
+    }
+    let buf = f.buffer_mut();
+    let max_body = inner.height.saturating_sub(4) as usize;
+    let body_style = Style::default().bg(theme.menu_bg).fg(theme.menu_fg);
+    for (i, line) in body_lines.iter().take(max_body).enumerate() {
+        let y = inner.y + i as u16;
+        let pad_x = 1.min(inner.width);
+        put(
+            buf,
+            inner.x + pad_x,
+            y,
+            inner.width.saturating_sub(pad_x + 1),
+            line,
+            body_style,
+        );
+    }
+    if inner.height >= 3 {
+        let by = inner.bottom().saturating_sub(1);
+        let mut bx = inner.x + 1;
+        let primary = Style::default()
+            .bg(theme.accent)
+            .fg(theme.bg)
+            .add_modifier(Modifier::BOLD);
+        let secondary = Style::default().bg(theme.panel_alt).fg(theme.fg);
+        let r1 = chip(buf, bx, by, inner.right(), "[ Update (Enter) ]", primary);
+        if r1.width > 0 {
+            hits.push((r1, Hit::ModalButton(0)));
+            bx = r1.right().saturating_add(1);
+        }
+        let r2 = chip(buf, bx, by, inner.right(), "[ Cancel (Esc) ]", secondary);
+        if r2.width > 0 {
+            hits.push((r2, Hit::ModalButton(1)));
+            bx = r2.right().saturating_add(1);
+        }
+        let hint = "Enter update · Esc cancel";
         let hint_w = inner.right().saturating_sub(1).saturating_sub(bx);
         if hint_w > 10 {
             put_right(

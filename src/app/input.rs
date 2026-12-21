@@ -16,11 +16,23 @@ fn in_rect(r: Rect, col: u16, row: u16) -> bool {
     r.width > 0 && r.height > 0 && col >= r.x && col < r.x + r.width && row >= r.y && row < r.y + r.height
 }
 
+fn collapsed_copy_shortcut(key: &KeyEvent) -> bool {
+    key.modifiers.contains(KeyModifiers::CONTROL)
+        && !key.modifiers.contains(KeyModifiers::ALT)
+        && !key.modifiers.contains(KeyModifiers::SHIFT)
+        && matches!(key.code, KeyCode::Char('c'))
+}
+
 impl App {
     // ---- key routing -------------------------------------------------------
 
     pub fn handle_key(&mut self, key: KeyEvent) {
         if key.kind == KeyEventKind::Release {
+            return;
+        }
+        self.last_activity = Instant::now();
+        if self.matrix_rain.is_some() {
+            self.matrix_rain = None;
             return;
         }
         if self.palette.open {
@@ -38,6 +50,7 @@ impl App {
             Modal::Tunnels => 3,
             Modal::Help | Modal::Message { .. } => 4,
             Modal::Transfers => 5,
+            Modal::Update(_) => 6,
         };
         match tag {
             0 => self.handle_normal_key(key),
@@ -45,6 +58,7 @@ impl App {
             2 => self.handle_confirm_key(key),
             3 => self.handle_tunnels_key(key),
             5 => self.handle_transfers_key(key),
+            6 => self.handle_update_key(key),
             _ => self.handle_info_key(key),
         }
     }
@@ -66,11 +80,33 @@ impl App {
             self.dispatch(action);
             return;
         }
+        // Terminals that do not support keyboard enhancement collapse
+        // Ctrl+Shift+C into a plain Ctrl+C (0x03). If the terminal has a
+        // selection, treat that collapsed key as Copy so the advertised
+        // shortcut still works; clearing the selection lets a following
+        // Ctrl+C deliver SIGINT as usual.
+        if collapsed_copy_shortcut(&key) && self.copy_selected_text_fallback() {
+            return;
+        }
         match self.focus {
             Focus::Sidebar => self.handle_sidebar_key(key),
             Focus::Files => self.handle_files_key(key),
             Focus::Terminal => self.forward_key(key),
         }
+    }
+
+    fn copy_selected_text_fallback(&mut self) -> bool {
+        let Some(text) = self.active_tab().and_then(|t| t.pane.selection_text()) else {
+            return false;
+        };
+        if text.is_empty() {
+            return false;
+        }
+        self.copy_text_to_clipboard(&text);
+        if let Some(tab) = self.active_tab_mut() {
+            tab.pane.selection_clear();
+        }
+        true
     }
 
     fn forward_key(&mut self, key: KeyEvent) {
@@ -199,6 +235,28 @@ impl App {
                 }
             }
             KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Char('q') => {
+                self.modal = Modal::None;
+            }
+            _ => {}
+        }
+    }
+
+    fn handle_update_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Enter
+            | KeyCode::Char('u')
+            | KeyCode::Char('U')
+            | KeyCode::Char('y')
+            | KeyCode::Char('Y') => {
+                if let Modal::Update(info) = std::mem::replace(&mut self.modal, Modal::None) {
+                    self.begin_update(info);
+                }
+            }
+            KeyCode::Esc
+            | KeyCode::Char('n')
+            | KeyCode::Char('N')
+            | KeyCode::Char('q')
+            | KeyCode::Char('Q') => {
                 self.modal = Modal::None;
             }
             _ => {}
@@ -362,7 +420,7 @@ impl App {
 
     fn handle_menu_key(&mut self, key: KeyEvent) {
         let Some(mi) = self.menu_open else { return };
-        let menus = menu::menus();
+        let menus = menu::menus_for(self.vault.is_unlocked());
         if mi >= menus.len() {
             self.menu_open = None;
             return;
@@ -399,6 +457,11 @@ impl App {
     // ---- paste -------------------------------------------------------------
 
     pub fn handle_paste(&mut self, text: &str) {
+        self.last_activity = Instant::now();
+        if self.matrix_rain.is_some() {
+            self.matrix_rain = None;
+            return;
+        }
         if self.palette.open {
             let clean: String = text.chars().filter(|c| !c.is_control()).collect();
             let pos = self.palette.cursor.min(self.palette.query.len());
@@ -460,6 +523,11 @@ impl App {
     }
 
     pub fn handle_mouse(&mut self, m: MouseEvent) {
+        self.last_activity = Instant::now();
+        if self.matrix_rain.is_some() {
+            self.matrix_rain = None;
+            return;
+        }
         let col = m.column;
         let row = m.row;
         let shift = m.modifiers.contains(KeyModifiers::SHIFT);
@@ -632,7 +700,10 @@ impl App {
                 }
                 Hit::FileBtn(b) => self.file_btn_action(b),
                 Hit::MenuTop(i) => {
-                    if let Some(action) = menu::menus().get(i).and_then(|m| m.action.clone()) {
+                    if let Some(action) = menu::menus_for(self.vault.is_unlocked())
+                        .get(i)
+                        .and_then(|m| m.action.clone())
+                    {
                         self.menu_open = None;
                         self.dispatch(action);
                     } else if self.menu_open == Some(i) {
@@ -643,7 +714,7 @@ impl App {
                 }
                 Hit::MenuItem(mi, ii) => {
                     self.menu_open = None;
-                    let action = menu::menus()
+                    let action = menu::menus_for(self.vault.is_unlocked())
                         .get(mi)
                         .and_then(|mnu| mnu.items.get(ii))
                         .and_then(|it| it.action.clone());
@@ -679,7 +750,14 @@ impl App {
                         self.transfer_sel = idx;
                     }
                 }
-                Hit::VaultBadge => self.dispatch(Action::UnlockVault),
+                Hit::VaultBadge => {
+                    let action = if self.vault.is_unlocked() {
+                        Action::LockVault
+                    } else {
+                        Action::UnlockVault
+                    };
+                    self.dispatch(action);
+                }
                 _ => {}
             }
             return;
@@ -713,11 +791,12 @@ impl App {
             }
             Hit::ModalButton(0) => match std::mem::replace(&mut self.modal, Modal::None) {
                 Modal::Confirm(c) => self.confirm_action(c.action),
+                Modal::Update(info) => self.begin_update(info),
                 _ => self.modal = Modal::None,
             },
             Hit::ModalButton(_) => {
-                // Cancel button (confirm dialogs) — verify it is not a message OK button.
-                let is_confirm = matches!(self.modal, Modal::Confirm(_));
+                // Cancel button (confirm/update dialogs) — verify it is not a message OK button.
+                let is_confirm = matches!(self.modal, Modal::Confirm(_) | Modal::Update(_));
                 if is_confirm {
                     self.modal = Modal::None;
                 }
@@ -885,6 +964,31 @@ impl App {
             }
             None => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_collapsed_ctrl_shift_c_as_ctrl_c() {
+        assert!(collapsed_copy_shortcut(&KeyEvent::new(
+            KeyCode::Char('c'),
+            KeyModifiers::CONTROL
+        )));
+        assert!(!collapsed_copy_shortcut(&KeyEvent::new(
+            KeyCode::Char('c'),
+            KeyModifiers::CONTROL | KeyModifiers::SHIFT
+        )));
+        assert!(!collapsed_copy_shortcut(&KeyEvent::new(
+            KeyCode::Char('c'),
+            KeyModifiers::CONTROL | KeyModifiers::ALT
+        )));
+        assert!(!collapsed_copy_shortcut(&KeyEvent::new(
+            KeyCode::Char('c'),
+            KeyModifiers::empty()
+        )));
     }
 }
 

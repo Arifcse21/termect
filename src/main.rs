@@ -4,17 +4,20 @@
 mod app;
 mod config;
 mod input;
+mod matrix;
 mod menu;
 mod s3;
 mod secrets;
 mod session;
 mod sftp;
 mod ssh;
+mod stats;
 mod term;
 mod theme;
 mod tools;
 mod tunnel;
 mod ui;
+mod update;
 mod util;
 
 use clap::Parser;
@@ -26,6 +29,10 @@ struct Cli {
     /// Internal: act as SSH_ASKPASS and print TERMECT_ASKPASS_SECRET.
     #[arg(long, hide = true)]
     askpass: bool,
+
+    /// Internal: prompt argument passed by OpenSSH to SSH_ASKPASS.
+    #[arg(hide = true, value_name = "PROMPT", allow_hyphen_values = true)]
+    askpass_prompt: Option<String>,
 
     /// Open an SSH quick-connect target (user@host[:port]).
     #[arg(short = 's', long = "ssh", value_name = "TARGET")]
@@ -69,5 +76,17 @@ fn main() {
     if let Err(e) = app::run(cli.cwd, cli.ssh) {
         eprintln!("termect: {e:#}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn askpass_accepts_openssh_prompt_argument() {
+        let cli = Cli::try_parse_from(["termect", "--askpass", "user@host's password: "]).unwrap();
+        assert!(cli.askpass);
+        assert_eq!(cli.askpass_prompt.as_deref(), Some("user@host's password: "));
     }
 }

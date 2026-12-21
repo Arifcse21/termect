@@ -2,7 +2,9 @@ mod actions;
 mod files;
 mod forms;
 mod input;
+mod stats;
 mod tunnels;
+mod update;
 
 use std::collections::BTreeSet;
 use std::io::Stdout;
@@ -28,6 +30,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
 use crate::input::{Action, Keymap};
+use crate::matrix::MatrixRain;
 use crate::secrets::VaultState;
 use crate::session::{Session, SessionStore};
 use crate::s3::S3Spec;
@@ -37,9 +40,17 @@ use crate::term::TerminalPane;
 use crate::theme::Theme;
 use crate::tools::Tool;
 use crate::tunnel::{TunnelManager, TunnelStore};
+use crate::update::UpdateInfo;
 use crate::util;
 
 use self::forms::SessionFormCache;
+
+/// Automatically lock an unlocked password vault after this much user inactivity.
+const VAULT_IDLE_LOCK_AFTER: Duration = Duration::from_secs(15 * 60);
+
+fn vault_idle_expired(unlocked: bool, idle_for: Duration) -> bool {
+    unlocked && idle_for >= VAULT_IDLE_LOCK_AFTER
+}
 
 // ---------------------------------------------------------------------------
 // Snippets
@@ -141,6 +152,9 @@ pub struct Tab {
     pub custom_title: bool,
     pub bell: bool,
     pub created: Instant,
+    pub stats: Option<crate::stats::StatsSnapshot>,
+    pub stats_rx: Option<Receiver<Result<crate::stats::SystemStats, String>>>,
+    pub stats_last_poll: Option<Instant>,
 }
 
 #[derive(Clone)]
@@ -477,6 +491,7 @@ pub enum Modal {
     Tunnels,
     Transfers,
     Confirm(Confirm),
+    Update(UpdateInfo),
     Message { title: String, body: String, error: bool },
 }
 
@@ -637,6 +652,10 @@ pub struct App {
     pub should_quit: bool,
     pub terminal_size: (u16, u16),
     pub started: Instant,
+    pub last_activity: Instant,
+    pub matrix_rain: Option<MatrixRain>,
+    pub update_rx: Option<Receiver<Result<Option<UpdateInfo>, String>>>,
+    pub pending_update: Option<UpdateInfo>,
 }
 
 impl App {
@@ -696,6 +715,10 @@ impl App {
             should_quit: false,
             terminal_size: (0, 0),
             started: Instant::now(),
+            last_activity: Instant::now(),
+            matrix_rain: None,
+            update_rx: None,
+            pending_update: None,
             cfg,
         };
 
@@ -900,6 +923,9 @@ impl App {
             custom_title: false,
             bell: false,
             created: Instant::now(),
+            stats: None,
+            stats_rx: None,
+            stats_last_poll: None,
         });
         self.active = self.tabs.len() - 1;
         self.focus = Focus::Terminal;
@@ -998,6 +1024,25 @@ impl App {
             .count()
     }
 
+    fn update_idle_matrix(&mut self) {
+        let now = Instant::now();
+        if self.matrix_rain.is_none() && crate::matrix::matrix_rain_due(self.last_activity.elapsed()) {
+            self.matrix_rain = Some(MatrixRain::new());
+            self.leader_pending = false;
+        }
+        if let Some(rain) = &mut self.matrix_rain {
+            rain.advance(now);
+        }
+    }
+
+    fn auto_lock_vault_if_idle(&mut self) {
+        if vault_idle_expired(self.vault.is_unlocked(), self.last_activity.elapsed()) {
+            self.vault = VaultState::Locked;
+            self.pending = None;
+            self.toast_info("Password vault locked after 15 minutes idle");
+        }
+    }
+
     // ---- tick --------------------------------------------------------------
 
     pub fn tick(&mut self) {
@@ -1030,7 +1075,11 @@ impl App {
         self.poll_tunnels();
         self.poll_jobs();
         self.poll_files();
+        self.poll_stats();
+        self.update_idle_matrix();
+        self.poll_update_check();
         self.normalize_focus();
+        self.auto_lock_vault_if_idle();
         if let Some(t) = &self.toast {
             let ttl = if t.error { 8 } else { 5 };
             if t.at.elapsed() > Duration::from_secs(ttl) {
@@ -1102,6 +1151,7 @@ impl Drop for TermGuard {
 
 pub fn run(initial_cwd: Option<String>, initial_ssh: Option<String>) -> Result<()> {
     let mut app = App::new(initial_cwd, initial_ssh)?;
+    app.start_update_check();
     let (mut terminal, _guard) = setup_terminal()?;
     let result = event_loop(&mut app, &mut terminal);
     // Persist UI preferences.
@@ -1132,6 +1182,8 @@ fn event_loop(
                     Event::Paste(text) => app.handle_paste(&text),
                     Event::Resize(w, h) => {
                         app.terminal_size = (w, h);
+                        app.last_activity = Instant::now();
+                        app.matrix_rain = None;
                     }
                     _ => {}
                 }
@@ -1209,6 +1261,14 @@ mod tests {
             kind: SessionKind::Local,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn vault_auto_locks_after_15_minutes_idle() {
+        assert_eq!(VAULT_IDLE_LOCK_AFTER, Duration::from_secs(15 * 60));
+        assert!(!vault_idle_expired(true, Duration::from_secs(15 * 60 - 1)));
+        assert!(vault_idle_expired(true, Duration::from_secs(15 * 60)));
+        assert!(!vault_idle_expired(false, Duration::from_secs(60 * 60)));
     }
 
     #[test]

@@ -184,6 +184,21 @@ pub fn ssh_argv(spec: &SshSpec, cfg: &Config, tty: bool, remote_command: Option<
     args
 }
 
+/// Full argv for a short-lived non-interactive remote command (such as the
+/// server stats poll). It shares the ControlMaster connection when available
+/// and fails fast instead of prompting when there is no stored password.
+pub fn remote_command_argv(spec: &SshSpec, cfg: &Config, remote_command: &str) -> Vec<String> {
+    let mut args = vec![ssh_exe()];
+    args.extend(base_ssh_args(spec, cfg));
+    if spec.password.is_none() {
+        args.push("-o".into());
+        args.push("BatchMode=yes".into());
+    }
+    args.push(spec.target());
+    args.push(remote_command.to_string());
+    args
+}
+
 /// argv for the batch-mode `sftp` client used by the file browser.
 pub fn sftp_argv(spec: &SshSpec, cfg: &Config) -> Vec<String> {
     sftp_argv_with(spec, cfg, true, true)

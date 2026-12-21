@@ -823,6 +823,9 @@ impl App {
             tab.logging = false;
             tab.bell = false;
             tab.created = Instant::now();
+            tab.stats = None;
+            tab.stats_rx = None;
+            tab.stats_last_poll = None;
         }
         self.toast_info(format!("Reconnecting ‘{title}’…"));
     }
@@ -1051,7 +1054,17 @@ impl App {
 
     pub fn rebuild_palette(&mut self) {
         let mut items: Vec<PaletteItem> = Vec::new();
+        let vault_action = if self.vault.is_unlocked() {
+            Action::LockVault
+        } else {
+            Action::UnlockVault
+        };
         for a in Action::catalog() {
+            let a = match a {
+                Action::UnlockVault => vault_action.clone(),
+                Action::LockVault => continue,
+                other => other,
+            };
             items.push(PaletteItem {
                 label: a.label(),
                 hint: self.keymap.shortcut(&a).unwrap_or_default(),
@@ -1109,7 +1122,7 @@ impl App {
     // ---- menus -------------------------------------------------------------
 
     pub fn open_menu(&mut self, index: Option<usize>) {
-        let menus = super::super::menu::menus();
+        let menus = super::super::menu::menus_for(self.vault.is_unlocked());
         let mut idx = index.unwrap_or(0).min(menus.len().saturating_sub(1));
         if menus.get(idx).map(|m| m.items.is_empty()).unwrap_or(false) {
             if let Some(pos) = menus.iter().position(|m| !m.items.is_empty()) {

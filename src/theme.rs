@@ -31,7 +31,16 @@ pub struct Theme {
     pub menu_fg: Color,
 }
 
-pub const THEME_NAMES: [&str; 7] = ["midnight", "nord", "gruvbox", "dracula", "solarized", "mono", "light"];
+pub const THEME_NAMES: [&str; 8] = [
+    "midnight",
+    "nord",
+    "gruvbox",
+    "dracula",
+    "solarized",
+    "matrix",
+    "mono",
+    "light",
+];
 
 impl Theme {
     pub fn by_name(name: &str) -> Self {
@@ -152,6 +161,35 @@ impl Theme {
                 menu_bg: Color::Rgb(0x07, 0x36, 0x42),
                 menu_fg: Color::Rgb(0x93, 0xa1, 0xa1),
             },
+            "matrix" | "green" | "hacker" => Self {
+                name: "matrix",
+                bg: Color::Rgb(0x00, 0x00, 0x00),
+                fg: Color::Rgb(0x33, 0xff, 0x66),
+                dim: Color::Rgb(0x1f, 0x8f, 0x3f),
+                accent: Color::Rgb(0x66, 0xff, 0x88),
+                accent2: Color::Rgb(0x00, 0xff, 0x41),
+                border: Color::Rgb(0x14, 0x5c, 0x2e),
+                border_focus: Color::Rgb(0x66, 0xff, 0x88),
+                panel: Color::Rgb(0x00, 0x00, 0x00),
+                panel_alt: Color::Rgb(0x00, 0x1f, 0x0d),
+                selection_bg: Color::Rgb(0x00, 0x5c, 0x2b),
+                selection_fg: Color::Rgb(0xc0, 0xff, 0xcc),
+                tab_active_fg: Color::Rgb(0x00, 0x00, 0x00),
+                tab_active_bg: Color::Rgb(0x33, 0xff, 0x66),
+                tab_fg: Color::Rgb(0x1f, 0x8f, 0x3f),
+                tab_bg: Color::Rgb(0x00, 0x00, 0x00),
+                status_bg: Color::Rgb(0x00, 0x00, 0x00),
+                status_fg: Color::Rgb(0x33, 0xff, 0x66),
+                ok: Color::Rgb(0x33, 0xff, 0x66),
+                warn: Color::Rgb(0x9d, 0xff, 0x4d),
+                err: Color::Rgb(0x00, 0xff, 0x41),
+                info: Color::Rgb(0x66, 0xff, 0x88),
+                ssh: Color::Rgb(0x66, 0xff, 0x88),
+                local: Color::Rgb(0x33, 0xff, 0x66),
+                tool: Color::Rgb(0x7f, 0xff, 0x9f),
+                menu_bg: Color::Rgb(0x00, 0x00, 0x00),
+                menu_fg: Color::Rgb(0x33, 0xff, 0x66),
+            },
             "mono" => Self {
                 name: "mono",
                 bg: Color::Black,
@@ -245,5 +283,21 @@ impl Theme {
     pub fn next(&self) -> Self {
         let idx = THEME_NAMES.iter().position(|n| *n == self.name).unwrap_or(0);
         Self::by_name(THEME_NAMES[(idx + 1) % THEME_NAMES.len()])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matrix_theme_is_black_with_green_text() {
+        let theme = Theme::by_name("matrix");
+        assert_eq!(theme.name, "matrix");
+        assert_eq!(theme.bg, Color::Rgb(0x00, 0x00, 0x00));
+        assert_eq!(theme.fg, Color::Rgb(0x33, 0xff, 0x66));
+        assert!(THEME_NAMES.contains(&"matrix"));
+        assert_eq!(Theme::by_name("green").name, "matrix");
+        assert_eq!(Theme::by_name("solarized").next().name, "matrix");
     }
 }

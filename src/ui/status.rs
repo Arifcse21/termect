@@ -1,11 +1,13 @@
+use std::time::Duration;
+
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::Frame;
 
 use crate::app::{App, Focus, Hit};
 use crate::secrets::VaultState;
+use crate::stats::SystemStats;
 use crate::theme::Theme;
-use crate::util;
 
 use super::{display_width, fill, put, put_right};
 
@@ -91,11 +93,24 @@ pub fn render(app: &mut App, f: &mut Frame, rect: Rect, theme: &Theme) {
         )
     };
 
-    let load = util::load_avg();
-    let mem = util::memory_usage()
-        .map(|(used, total)| format!("{}/{}", util::human_bytes(used), util::human_bytes(total)))
-        .unwrap_or_else(|| "?".into());
-    let right = format!("load {load:.2}  mem {mem}  {}", util::now_hms());
+    let active_ssh = app
+        .active_tab()
+        .map(|tab| tab.ssh.is_some())
+        .unwrap_or(false);
+    let (right, right_style) = if active_ssh {
+        let text = app
+            .active_tab()
+            .and_then(|tab| tab.stats.as_ref())
+            .map(|snapshot| snapshot.stats.format_right(snapshot.fetched_at.elapsed()))
+            .unwrap_or_else(|| SystemStats::default().format_right(Duration::ZERO));
+        (text, Style::default().bg(theme.status_bg).fg(theme.ssh))
+    } else {
+        let stats = SystemStats::local();
+        (
+            stats.format_right(Duration::ZERO),
+            Style::default().bg(theme.status_bg).fg(theme.dim),
+        )
+    };
     let right_w = display_width(&right) as u16;
 
     let buf = f.buffer_mut();
@@ -129,14 +144,15 @@ pub fn render(app: &mut App, f: &mut Frame, rect: Rect, theme: &Theme) {
             put(buf, mid_x, rect.y, max_mid, &mid_text, mid_style);
         }
     }
-    if right_w > 0 && right_w + 1 <= rect.width {
+    let right_room = rect.right().saturating_sub(x);
+    if right_w > 0 && right_w + 1 <= right_room {
         put_right(
             buf,
             rect.right(),
             rect.y,
             right_w + 1,
             &format!("{right} "),
-            Style::default().bg(theme.status_bg).fg(theme.dim),
+            right_style,
         );
     }
 }
