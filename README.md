@@ -270,8 +270,11 @@ and every button is clickable.
 - **Menu bar**: click a title to open its dropdown, click outside to dismiss.
 - **File browser**: click a row to select, double-click a directory to enter,
   scroll wheel scrolls. Buttons in the panel footer are clickable.
-- **Terminal**: click to focus, drag to select, scroll wheel for scrollback.
-  Full-screen apps with mouse reporting (vim, htop, tmux, mc, …) receive mouse events.
+- **Terminal**: click to focus, drag to select, scroll wheel for scrollback. Dragging
+  to the top/bottom edge auto-scrolls while extending the selection; Shift+drag
+  extends an existing selection (including after scrolling). Copy with
+  `Ctrl+Shift+C`; triple-click selects a line. Full-screen apps with mouse reporting
+  (vim, htop, tmux, mc, …) receive mouse events; hold Shift to select text instead.
 
 ## Configuration & data files
 

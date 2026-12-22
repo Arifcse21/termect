@@ -30,7 +30,8 @@ shell-words = "1"
 thiserror = "1"
 toml = "0.8"
 unicode-width = "0.2"
-vt100 = "0.15"
+# Fork of vt100 0.15.2 with the scrollback visible_rows underflow fix.
+vt100 = { package = "vt100-omnyssh", version = "0.15.2" }
 zeroize = "1"
 
 [profile.release]

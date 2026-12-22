@@ -43,6 +43,14 @@ pub fn askpass_remove_keys() -> Vec<String> {
         .collect()
 }
 
+fn session_has_stored_password(session: &Session) -> bool {
+    session.auth == AuthMethod::Password
+        && matches!(
+            session.kind,
+            SessionKind::Ssh | SessionKind::Sftp | SessionKind::Rdp | SessionKind::S3
+        )
+}
+
 fn is_subsequence(needle: &str, haystack: &str) -> bool {
     let mut chars = haystack.chars();
     for n in needle.chars() {
@@ -305,19 +313,7 @@ impl App {
             }
             ConfirmAction::DeleteSession(id) => {
                 self.modal = Modal::None;
-                let name = self
-                    .sessions
-                    .get(&id)
-                    .map(|s| s.display_name())
-                    .unwrap_or_else(|| "session".into());
-                if let Err(e) = self.sessions.remove(&id) {
-                    self.error_box("Cannot delete session", e.to_string());
-                    return;
-                }
-                self.selected_group = None;
-                self.selected_session = None;
-                self.ensure_sidebar_selection();
-                self.toast_info(format!("Deleted session ‘{name}’"));
+                self.delete_session_confirmed(&id);
             }
             ConfirmAction::DeleteTunnel(id) => {
                 self.modal = Modal::Tunnels;
@@ -886,7 +882,7 @@ impl App {
 
     pub fn copy_selection(&mut self) {
         let text = self
-            .active_tab()
+            .active_tab_mut()
             .and_then(|t| t.pane.selection_text());
         match text {
             Some(t) if !t.is_empty() => self.copy_text_to_clipboard(&t),
@@ -931,14 +927,100 @@ impl App {
             self.toast_err("Select a session in the sidebar first (F2)");
             return;
         };
+        let name = session.display_name();
+        let has_stored_password = session_has_stored_password(&session)
+            && !matches!(self.vault, VaultState::Missing);
+        let password_removable = self.vault_password_removable(&session);
+        let body = if has_stored_password && password_removable {
+            let unlock_note = if matches!(self.vault, VaultState::Locked) {
+                "\nYou will be asked to unlock the vault to delete it."
+            } else {
+                ""
+            };
+            format!(
+                "Delete session ‘{name}’?\nThis removes it from sessions.toml and deletes its stored password from the vault.{unlock_note}"
+            )
+        } else if has_stored_password {
+            format!(
+                "Delete session ‘{name}’?\nThis removes it from sessions.toml. Its stored password is still used by another session and will be kept."
+            )
+        } else {
+            format!("Delete session ‘{name}’?\nThis removes it from sessions.toml.")
+        };
         self.modal = Modal::Confirm(Confirm {
             title: "Delete session".into(),
-            body: format!(
-                "Delete session ‘{}’?\nThis removes it from sessions.toml (stored passwords stay in the vault).",
-                session.display_name()
-            ),
+            body,
             action: ConfirmAction::DeleteSession(session.id),
         });
+    }
+
+    fn delete_session_confirmed(&mut self, id: &str) {
+        let Some(session) = self.sessions.get(id).cloned() else {
+            self.toast_err("Session not found");
+            return;
+        };
+        if self.vault_password_removable(&session) && matches!(self.vault, VaultState::Locked) {
+            self.open_vault_unlock(Some(Pending::DeleteSession { id: id.to_string() }));
+            return;
+        }
+        self.delete_session_now(id);
+    }
+
+    fn delete_session_now(&mut self, id: &str) {
+        let Some(session) = self.sessions.get(id).cloned() else {
+            self.toast_err("Session not found");
+            return;
+        };
+        let removed_password = match self.remove_session_vault_password(&session) {
+            Ok(removed) => removed,
+            Err(e) => {
+                self.error_box("Cannot delete stored password", e);
+                return;
+            }
+        };
+        if let Err(e) = self.sessions.remove(id) {
+            self.error_box("Cannot delete session", e.to_string());
+            return;
+        }
+        self.selected_group = None;
+        self.selected_session = None;
+        self.ensure_sidebar_selection();
+        if removed_password {
+            self.toast_info(format!(
+                "Deleted session ‘{}’ and its stored password",
+                session.display_name()
+            ));
+        } else {
+            self.toast_info(format!("Deleted session ‘{}’", session.display_name()));
+        }
+    }
+
+    fn vault_password_removable(&self, session: &Session) -> bool {
+        if !session_has_stored_password(session) {
+            return false;
+        }
+        let key = session.vault_password_key();
+        !key.is_empty()
+            && !self.sessions.sessions.iter().any(|other| {
+                other.id != session.id
+                    && session_has_stored_password(other)
+                    && other.vault_password_key() == key
+            })
+    }
+
+    fn remove_session_vault_password(&mut self, session: &Session) -> Result<bool, String> {
+        if !self.vault_password_removable(session) {
+            return Ok(false);
+        }
+        let key = session.vault_password_key();
+        let VaultState::Unlocked(v) = &mut self.vault else {
+            return Ok(false);
+        };
+        if v.get(&key).is_none() {
+            return Ok(false);
+        }
+        v.remove(&key).map_err(|e| e.to_string())?;
+        Ok(true)
     }
 
     pub fn sidebar_move(&mut self, delta: i32) {
@@ -1326,6 +1408,10 @@ impl App {
                 }
                 self.open_session_inner(&session, pw);
             }
+            Pending::DeleteSession { id } => {
+                self.modal = Modal::None;
+                self.delete_session_now(&id);
+            }
         }
     }
 
@@ -1361,6 +1447,206 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Config;
+    use crate::input::Keymap;
+    use crate::secrets::Vault;
+    use crate::session::SessionStore;
+    use crate::theme::Theme;
+    use crate::tunnel::{TunnelManager, TunnelStore};
+    use crate::app::{ModalTextState, Palette, SnippetStore};
+    use ratatui::layout::Rect;
+    use std::collections::BTreeSet;
+    use std::path::PathBuf;
+
+    fn temp_dir(prefix: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("termect-{prefix}-{}", util::random_id()));
+        util::ensure_dir(&dir);
+        dir
+    }
+
+    fn password_session(id: &str, name: &str) -> Session {
+        Session {
+            id: id.into(),
+            name: name.into(),
+            kind: SessionKind::Ssh,
+            host: "example.com".into(),
+            user: "alice".into(),
+            auth: AuthMethod::Password,
+            password_key: name.into(),
+            ..Default::default()
+        }
+    }
+
+    fn test_app(sessions: SessionStore, vault: VaultState) -> App {
+        let cfg = Config::default();
+        let theme = Theme::by_name(&cfg.theme);
+        let keymap = Keymap::from_config(&cfg);
+        App {
+            theme,
+            keymap,
+            sessions,
+            tunnels: TunnelStore::default(),
+            tunnel_mgr: TunnelManager::default(),
+            snippets: SnippetStore::default(),
+            vault,
+            pending: None,
+            tabs: Vec::new(),
+            active: 0,
+            next_tab_id: 1,
+            focus: Focus::Terminal,
+            multi_exec: false,
+            leader_pending: false,
+            sidebar_visible: true,
+            collapsed_groups: BTreeSet::new(),
+            selected_group: None,
+            selected_session: None,
+            sidebar_scroll: 0,
+            sidebar_filter: String::new(),
+            filter_editing: false,
+            files_open: false,
+            files: None,
+            jobs: Vec::new(),
+            next_job_id: 1,
+            modal: Modal::None,
+            modal_text: ModalTextState::default(),
+            palette: Palette::default(),
+            menu_open: None,
+            menu_sel: 0,
+            tunnel_sel: 0,
+            transfer_sel: 0,
+            toast: None,
+            hits: Vec::new(),
+            overlay_hit_start: 0,
+            cursor_override: None,
+            drag: None,
+            drag_pointer: None,
+            drag_auto_scroll_at: None,
+            files_list_rect: Rect::default(),
+            sidebar_list_rect: Rect::default(),
+            last_click: None,
+            last_terminal_click: None,
+            should_quit: false,
+            terminal_size: (0, 0),
+            started: Instant::now(),
+            last_activity: Instant::now(),
+            matrix_rain: None,
+            update_rx: None,
+            pending_update: None,
+            cfg,
+        }
+    }
+
+    #[test]
+    fn deleting_session_removes_its_vault_password_after_confirmation() {
+        let dir = temp_dir("delete-vault");
+        let mut store = SessionStore {
+            sessions: Vec::new(),
+            path: dir.join("sessions.toml"),
+        };
+        store.update(password_session("a", "alice")).unwrap();
+        store.update(password_session("b", "bob")).unwrap();
+        let vault_path = dir.join("vault.json");
+        let mut vault = Vault::create_for_test(vault_path.clone(), "master").unwrap();
+        vault.set("alice", "secret1").unwrap();
+        vault.set("bob", "secret2").unwrap();
+
+        let mut app = test_app(store, VaultState::Unlocked(vault));
+        app.select_session_by_id("a");
+        app.delete_selected_session();
+        let Modal::Confirm(confirm) = &app.modal else {
+            panic!("expected confirmation modal");
+        };
+        assert!(confirm.body.contains("deletes its stored password"));
+        let action = confirm.action.clone();
+        app.confirm_action(action);
+
+        assert!(app.sessions.get("a").is_none());
+        assert!(app.sessions.get("b").is_some());
+        let reloaded = Vault::unlock_for_test(vault_path, "master").unwrap();
+        assert_eq!(reloaded.get("alice"), None);
+        assert_eq!(reloaded.get("bob"), Some("secret2"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deleting_session_keeps_vault_password_shared_by_another_session() {
+        let dir = temp_dir("delete-shared-vault");
+        let mut store = SessionStore {
+            sessions: Vec::new(),
+            path: dir.join("sessions.toml"),
+        };
+        let mut first = password_session("a", "alice");
+        first.password_key = "shared".into();
+        let mut second = password_session("b", "bob");
+        second.password_key = "shared".into();
+        store.update(first).unwrap();
+        store.update(second).unwrap();
+        let vault_path = dir.join("vault.json");
+        let mut vault = Vault::create_for_test(vault_path.clone(), "master").unwrap();
+        vault.set("shared", "shared-secret").unwrap();
+
+        let mut app = test_app(store, VaultState::Unlocked(vault));
+        app.select_session_by_id("a");
+        app.delete_selected_session();
+        let Modal::Confirm(confirm) = &app.modal else {
+            panic!("expected confirmation modal");
+        };
+        assert!(confirm.body.contains("still used by another session"));
+        let action = confirm.action.clone();
+        app.confirm_action(action);
+
+        assert!(app.sessions.get("a").is_none());
+        assert!(app.sessions.get("b").is_some());
+        let reloaded = Vault::unlock_for_test(vault_path, "master").unwrap();
+        assert_eq!(reloaded.get("shared"), Some("shared-secret"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deleting_session_with_locked_vault_waits_for_unlock() {
+        let dir = temp_dir("delete-locked-vault");
+        let mut store = SessionStore {
+            sessions: Vec::new(),
+            path: dir.join("sessions.toml"),
+        };
+        store.update(password_session("a", "alice")).unwrap();
+        let vault_path = dir.join("vault.json");
+        let mut vault = Vault::create_for_test(vault_path.clone(), "master").unwrap();
+        vault.set("alice", "secret").unwrap();
+        drop(vault);
+
+        let mut app = test_app(store, VaultState::Locked);
+        app.select_session_by_id("a");
+        app.delete_selected_session();
+        let Modal::Confirm(confirm) = &app.modal else {
+            panic!("expected confirmation modal");
+        };
+        assert!(confirm.body.contains("deletes its stored password"));
+        assert!(confirm.body.contains("unlock the vault"));
+        let action = confirm.action.clone();
+        app.confirm_action(action);
+
+        assert!(matches!(
+            &app.modal,
+            Modal::Form(FormState {
+                kind: FormKind::VaultUnlock,
+                ..
+            })
+        ));
+        assert!(matches!(
+            app.pending,
+            Some(Pending::DeleteSession { ref id }) if id == "a"
+        ));
+        assert!(app.sessions.get("a").is_some());
+
+        app.vault =
+            VaultState::Unlocked(Vault::unlock_for_test(vault_path.clone(), "master").unwrap());
+        app.process_pending();
+        assert!(app.sessions.get("a").is_none());
+        let reloaded = Vault::unlock_for_test(vault_path, "master").unwrap();
+        assert_eq!(reloaded.get("alice"), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn about_includes_brief_contact_and_donate() {

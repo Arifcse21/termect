@@ -165,7 +165,7 @@ fn render_help(app: &App, f: &mut Frame, area: Rect, theme: &Theme, hits: &mut V
     lines.push(vec![]);
     lines.push(vec![("Mouse".to_string(), s_section)]);
     for l in wrap_text(
-        "Click tabs, sidebar folders/sessions, files and menu items. Click a folder to collapse or expand it. Double-click a session or file to open it (RDP/VNC sessions launch on single click); middle-click a tab to close it. Drag over terminal text to select (copy with Ctrl+Shift+C; triple-click selects a line). Wheel scrolls scrollback and lists. Hold Shift over a mouse-aware terminal app to send events to the app and select text instead.",
+        "Click tabs, sidebar folders/sessions, files and menu items. Click a folder to collapse or expand it. Double-click a session or file to open it (RDP/VNC sessions launch on single click); middle-click a tab to close it. Drag over terminal text to select; dragging to the top/bottom edge auto-scrolls scrollback while extending the selection. Copy with Ctrl+Shift+C; triple-click selects a line. Shift+drag extends an existing selection even after scrolling. Wheel scrolls scrollback and lists. Hold Shift over a mouse-aware terminal app to send events to the app and select text instead.",
         pad_inner.max(10),
     ) {
         lines.push(vec![(l, s_fg)]);

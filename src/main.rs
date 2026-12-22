@@ -47,10 +47,19 @@ struct Cli {
     wol: Vec<String>,
 }
 
+/// OpenSSH invokes SSH_ASKPASS with the prompt as a positional argument, not
+/// with our internal `--askpass` flag. Treat that invocation as askpass when
+/// the secret is available so the helper does not try to start the TUI (which
+/// has no terminal and fails with a broken pipe).
+fn is_askpass_invocation(cli: &Cli, secret_available: bool) -> bool {
+    cli.askpass || (secret_available && cli.askpass_prompt.is_some())
+}
+
 fn main() {
     let cli = Cli::parse();
 
-    if cli.askpass {
+    let secret_available = std::env::var_os("TERMECT_ASKPASS_SECRET").is_some();
+    if is_askpass_invocation(&cli, secret_available) {
         let secret = std::env::var("TERMECT_ASKPASS_SECRET").unwrap_or_default();
         println!("{secret}");
         return;
@@ -88,5 +97,15 @@ mod tests {
         let cli = Cli::try_parse_from(["termect", "--askpass", "user@host's password: "]).unwrap();
         assert!(cli.askpass);
         assert_eq!(cli.askpass_prompt.as_deref(), Some("user@host's password: "));
+        assert!(is_askpass_invocation(&cli, false));
+    }
+
+    #[test]
+    fn askpass_detects_openssh_prompt_without_internal_flag() {
+        let cli = Cli::try_parse_from(["termect", "user@host's password: "]).unwrap();
+        assert!(!cli.askpass);
+        assert_eq!(cli.askpass_prompt.as_deref(), Some("user@host's password: "));
+        assert!(is_askpass_invocation(&cli, true));
+        assert!(!is_askpass_invocation(&cli, false));
     }
 }

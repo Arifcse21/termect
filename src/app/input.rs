@@ -17,6 +17,31 @@ fn in_rect(r: Rect, col: u16, row: u16) -> bool {
     r.width > 0 && r.height > 0 && col >= r.x && col < r.x + r.width && row >= r.y && row < r.y + r.height
 }
 
+const DRAG_AUTOSCROLL_INTERVAL: Duration = Duration::from_millis(25);
+
+/// Map an absolute mouse position to a terminal cell, clamping horizontally
+/// and reporting whether the pointer is in the top/bottom auto-scroll zone.
+/// Returns (direction, relative_row, relative_col), where direction is -1 for
+/// scrolling up (older content), +1 for scrolling down, and 0 for no scroll.
+fn drag_target(vp: Rect, col: u16, row: u16) -> (i8, u16, u16) {
+    if vp.width == 0 || vp.height == 0 {
+        return (0, 0, 0);
+    }
+    let rel_x = if col < vp.x {
+        0
+    } else {
+        col.saturating_sub(vp.x).min(vp.width - 1)
+    };
+    let bottom = vp.y + vp.height - 1;
+    if row <= vp.y {
+        (-1, 0, rel_x)
+    } else if row >= bottom {
+        (1, vp.height - 1, rel_x)
+    } else {
+        (0, row - vp.y, rel_x)
+    }
+}
+
 fn collapsed_copy_shortcut(key: &KeyEvent) -> bool {
     key.modifiers.contains(KeyModifiers::CONTROL)
         && !key.modifiers.contains(KeyModifiers::ALT)
@@ -97,7 +122,7 @@ impl App {
     }
 
     fn copy_selected_text_fallback(&mut self) -> bool {
-        let Some(text) = self.active_tab().and_then(|t| t.pane.selection_text()) else {
+        let Some(text) = self.active_tab_mut().and_then(|t| t.pane.selection_text()) else {
             return false;
         };
         if text.is_empty() {
@@ -624,7 +649,7 @@ impl App {
                 if overlay || self.menu_open.is_some() {
                     return;
                 }
-                if self.drag == Some(Drag::AppMouse) {
+                if matches!(self.drag, Some(Drag::AppMouse) | Some(Drag::Select)) {
                     self.terminal_mouse_drag(col, row, &m);
                 }
             }
@@ -948,12 +973,27 @@ impl App {
         if let MouseEventKind::Down(btn) = m.kind {
             match btn {
                 MouseButton::Left => {
-                    if tab.pane.wants_mouse() && !shift && tab.pane.is_alive() {
+                    if shift {
+                        // Shift+drag extends an existing selection (anchored to
+                        // scrollback content), even in mouse-aware apps where
+                        // Shift is the escape hatch for local selection.
+                        self.last_terminal_click = None;
+                        if tab.pane.has_selection() {
+                            tab.pane.selection_extend(rel_y, rel_x);
+                        } else {
+                            tab.pane.selection_begin(rel_y, rel_x);
+                        }
+                        self.drag = Some(Drag::Select);
+                        self.drag_pointer = Some((col, row));
+                        self.drag_auto_scroll_at = None;
+                    } else if tab.pane.wants_mouse() && tab.pane.is_alive() {
                         self.last_terminal_click = None;
                         if let Some(bytes) = tab.pane.encode_mouse(m, rel_x, rel_y) {
                             tab.pane.write_input(&bytes);
                         }
                         self.drag = Some(Drag::AppMouse);
+                        self.drag_pointer = None;
+                        self.drag_auto_scroll_at = None;
                     } else {
                         let now = Instant::now();
                         let count = match self.last_terminal_click {
@@ -977,14 +1017,20 @@ impl App {
                             2 => {
                                 tab.pane.select_word(rel_y, rel_x);
                                 self.drag = None;
+                                self.drag_pointer = None;
+                                self.drag_auto_scroll_at = None;
                             }
                             3 => {
                                 tab.pane.select_line(rel_y);
                                 self.drag = None;
+                                self.drag_pointer = None;
+                                self.drag_auto_scroll_at = None;
                             }
                             _ => {
                                 tab.pane.selection_begin(rel_y, rel_x);
                                 self.drag = Some(Drag::Select);
+                                self.drag_pointer = Some((col, row));
+                                self.drag_auto_scroll_at = None;
                             }
                         }
                     }
@@ -1008,14 +1054,19 @@ impl App {
 
     fn terminal_mouse_drag(&mut self, col: u16, row: u16, m: &MouseEvent) {
         let Some(drag) = self.drag else { return };
+        if drag == Drag::Select {
+            self.drag_pointer = Some((col, row));
+        }
         let selected = {
             let Some(tab) = self.tabs.get_mut(self.active) else { return };
             let vp = tab.pane.viewport;
-            let rel_x = col.saturating_sub(vp.x).min(vp.width.saturating_sub(1));
-            let rel_y = row.saturating_sub(vp.y).min(vp.height.saturating_sub(1));
+            let (_, rel_y, rel_x) = drag_target(vp, col, row);
             match drag {
                 Drag::Select => {
-                    if matches!(m.kind, MouseEventKind::Drag(MouseButton::Left)) {
+                    if matches!(
+                        m.kind,
+                        MouseEventKind::Drag(MouseButton::Left) | MouseEventKind::Moved
+                    ) {
                         tab.pane.selection_update(rel_y, rel_x);
                     }
                 }
@@ -1033,14 +1084,63 @@ impl App {
             // multi-click. Small jitter within the same cell does not count.
             self.last_terminal_click = None;
         }
+        if drag == Drag::Select {
+            self.drag_autoscroll_now();
+        }
+    }
+
+    fn drag_autoscroll_now(&mut self) {
+        if self.drag != Some(Drag::Select) {
+            return;
+        }
+        if self.palette.open || self.menu_open.is_some() || !matches!(self.modal, Modal::None) {
+            return;
+        }
+        let Some((col, row)) = self.drag_pointer else { return };
+        let now = Instant::now();
+        if let Some(last) = self.drag_auto_scroll_at {
+            if now.duration_since(last) < DRAG_AUTOSCROLL_INTERVAL {
+                return;
+            }
+        }
+        let Some(tab) = self.tabs.get_mut(self.active) else { return };
+        let vp = tab.pane.viewport;
+        let (dir, rel_y, rel_x) = drag_target(vp, col, row);
+        if dir == 0 {
+            return;
+        }
+        if dir < 0 {
+            tab.pane.scroll_up(1);
+        } else {
+            tab.pane.scroll_down(1);
+        }
+        // After scrolling, point the selection head at the edge cell so newly
+        // revealed scrollback/live lines are included in the selection.
+        tab.pane.selection_update(rel_y, rel_x);
+        self.drag_auto_scroll_at = Some(now);
+        self.last_terminal_click = None;
+    }
+
+    pub(super) fn tick_drag_autoscroll(&mut self) {
+        if self.drag == Some(Drag::Select) {
+            self.drag_autoscroll_now();
+        } else {
+            self.drag_pointer = None;
+            self.drag_auto_scroll_at = None;
+        }
     }
 
     fn terminal_mouse_up(&mut self, m: &MouseEvent) {
         match self.drag.take() {
             // Selection stays visible until the next click; copy explicitly
             // with Ctrl+Shift+C instead of copying on mouse release.
-            Some(Drag::Select) => {}
+            Some(Drag::Select) => {
+                self.drag_pointer = None;
+                self.drag_auto_scroll_at = None;
+            }
             Some(Drag::AppMouse) => {
+                self.drag_pointer = None;
+                self.drag_auto_scroll_at = None;
                 if let Some(tab) = self.tabs.get_mut(self.active) {
                     let vp = tab.pane.viewport;
                     let rx = m.column.saturating_sub(vp.x).min(vp.width.saturating_sub(1));
@@ -1054,6 +1154,7 @@ impl App {
             None => {}
         }
     }
+
 }
 
 #[cfg(test)]
@@ -1078,6 +1179,18 @@ mod tests {
             KeyCode::Char('c'),
             KeyModifiers::empty()
         )));
+    }
+
+    #[test]
+    fn drag_target_clamps_and_reports_autoscroll_zones() {
+        let vp = Rect::new(10, 5, 80, 20);
+        assert_eq!(drag_target(vp, 20, 5), (-1, 0, 10));
+        assert_eq!(drag_target(vp, 20, 4), (-1, 0, 10));
+        assert_eq!(drag_target(vp, 20, 24), (1, 19, 10));
+        assert_eq!(drag_target(vp, 20, 25), (1, 19, 10));
+        assert_eq!(drag_target(vp, 20, 15), (0, 10, 10));
+        assert_eq!(drag_target(vp, 2, 15), (0, 10, 0));
+        assert_eq!(drag_target(vp, 500, 15), (0, 10, 79));
     }
 }
 

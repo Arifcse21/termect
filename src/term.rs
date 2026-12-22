@@ -28,14 +28,20 @@ pub struct TerminalPane {
     scrollback_len: usize,
     /// Scrollback offset (0 = live screen).
     pub scroll: usize,
+    /// Number of rows currently retained in vt100's scrollback buffer.
+    total_scrollback: usize,
     pub dirty: bool,
     pub exited: Option<String>,
     pub exit_code: Option<i32>,
     pub log: Option<std::fs::File>,
     pub log_path: Option<String>,
     pub viewport: Rect,
-    sel_anchor: Option<(u16, u16)>,
-    sel_head: Option<(u16, u16)>,
+    /// Selection endpoints are stored as (buffer row, column), where buffer
+    /// rows are anchored to the full scrollback + live-screen buffer rather
+    /// than the current viewport. That keeps a selection attached to the same
+    /// text while the user scrolls through scrollback.
+    sel_anchor: Option<(isize, u16)>,
+    sel_head: Option<(isize, u16)>,
     /// True once a drag has actually moved away from the click anchor, or a
     /// word/line selection was made with a multi-click.
     sel_active: bool,
@@ -132,6 +138,7 @@ impl TerminalPane {
             cols,
             scrollback_len: scrollback,
             scroll: 0,
+            total_scrollback: 0,
             dirty: true,
             exited: None,
             exit_code: None,
@@ -177,6 +184,7 @@ impl TerminalPane {
             }
         }
         if total > 0 {
+            self.refresh_scrollback_total();
             // New output on the live screen cancels a stale scrollback position.
             if self.scroll > 0 {
                 let wanted = self.scroll;
@@ -258,6 +266,7 @@ impl TerminalPane {
             pixel_height: 0,
         });
         self.parser.set_size(rows, cols);
+        self.refresh_scrollback_total();
         self.scroll = self.parser.screen().scrollback();
         self.dirty = true;
     }
@@ -339,6 +348,7 @@ impl TerminalPane {
         parser.process(&contents);
         self.parser = parser;
         self.scroll = 0;
+        self.refresh_scrollback_total();
         self.sel_anchor = None;
         self.sel_head = None;
         self.sel_active = false;
@@ -347,18 +357,56 @@ impl TerminalPane {
 
     // ---- selection ---------------------------------------------------------
 
+    /// Refresh the cached number of scrollback rows. vt100 exposes the
+    /// scrollback offset but not its total length, so query the clamped top
+    /// offset and immediately restore the current view.
+    fn refresh_scrollback_total(&mut self) {
+        let saved = self.parser.screen().scrollback();
+        self.parser.set_scrollback(usize::MAX / 2);
+        self.total_scrollback = self.parser.screen().scrollback();
+        self.parser.set_scrollback(saved);
+    }
+
+    /// Convert a viewport-relative row into a stable row in the full retained
+    /// buffer (scrollback rows followed by the live screen rows).
+    fn full_row(&self, viewport_row: u16) -> isize {
+        let scroll = self.parser.screen().scrollback();
+        full_buffer_row(self.total_scrollback, scroll, viewport_row)
+    }
+
+    fn selection_point(&self, viewport_row: u16, col: u16) -> (isize, u16) {
+        (self.full_row(viewport_row), col)
+    }
+
     pub fn selection_begin(&mut self, row: u16, col: u16) {
-        self.sel_anchor = Some((row, col));
-        self.sel_head = Some((row, col));
+        let point = self.selection_point(row, col);
+        self.sel_anchor = Some(point);
+        self.sel_head = Some(point);
         self.sel_active = false;
     }
 
     pub fn selection_update(&mut self, row: u16, col: u16) {
         if self.sel_anchor.is_some() {
-            self.sel_head = Some((row, col));
+            self.sel_head = Some(self.selection_point(row, col));
             if self.sel_anchor != self.sel_head {
                 self.sel_active = true;
             }
+        }
+    }
+
+    /// Start a Shift+drag extension from the existing selection. The old
+    /// selected range is kept and the far endpoint becomes the anchor so the
+    /// selection grows toward the new target whether it is above or below.
+    pub fn selection_extend(&mut self, row: u16, col: u16) {
+        let target = self.selection_point(row, col);
+        match self.selection_range() {
+            Some((sr, sc, er, ec)) => {
+                let (anchor, head) = extend_selection((sr, sc), (er, ec), target);
+                self.sel_anchor = Some(anchor);
+                self.sel_head = Some(head);
+                self.sel_active = anchor != head;
+            }
+            None => self.selection_begin(row, col),
         }
     }
 
@@ -374,10 +422,11 @@ impl TerminalPane {
 
     /// Select a word around the clicked cell (double-click).
     pub fn select_word(&mut self, row: u16, col: u16) {
+        let full_row = self.full_row(row);
         match word_bounds(self.parser.screen(), row, col) {
-            Some((row, start, end)) => {
-                self.sel_anchor = Some((row, start));
-                self.sel_head = Some((row, end));
+            Some((_, start, end)) => {
+                self.sel_anchor = Some((full_row, start));
+                self.sel_head = Some((full_row, end));
                 self.sel_active = true;
             }
             None => self.selection_clear(),
@@ -386,27 +435,27 @@ impl TerminalPane {
 
     /// Select the whole text line under the clicked row (triple-click).
     pub fn select_line(&mut self, row: u16) {
+        let full_row = self.full_row(row);
         match line_bounds(self.parser.screen(), row) {
-            Some((row, end)) => {
-                self.sel_anchor = Some((row, 0));
-                self.sel_head = Some((row, end));
+            Some((_, end)) => {
+                self.sel_anchor = Some((full_row, 0));
+                self.sel_head = Some((full_row, end));
                 self.sel_active = true;
             }
             None => self.selection_clear(),
         }
     }
 
-    fn selection_range(&self) -> Option<(u16, u16, u16, u16)> {
+    fn selection_range(&self) -> Option<(isize, u16, isize, u16)> {
         if !self.sel_active {
             return None;
         }
         let (ar, ac) = self.sel_anchor?;
         let (hr, hc) = self.sel_head?;
-        let (rows, cols) = self.parser.screen().size();
-        let ar = ar.min(rows.saturating_sub(1));
-        let hr = hr.min(rows.saturating_sub(1));
-        let ac = ac.min(cols.saturating_sub(1));
-        let hc = hc.min(cols.saturating_sub(1));
+        let (_, cols) = self.parser.screen().size();
+        let max_col = cols.saturating_sub(1);
+        let ac = ac.min(max_col);
+        let hc = hc.min(max_col);
         if (ar, ac) <= (hr, hc) {
             Some((ar, ac, hr, hc))
         } else {
@@ -415,12 +464,31 @@ impl TerminalPane {
     }
 
     /// Selected text using vt100's own row/column extraction (handles wrapping).
-    pub fn selection_text(&self) -> Option<String> {
+    /// Works across scrollback by temporarily scrolling each requested row
+    /// into view, then restoring the user's scroll position.
+    pub fn selection_text(&mut self) -> Option<String> {
         let (sr, sc, er, ec) = self.selection_range()?;
-        let (_, cols) = self.parser.screen().size();
-        let end_col = (ec + 1).min(cols);
-        let text = self.parser.screen().contents_between(sr, sc, er, end_col);
-        let cleaned: Vec<String> = text
+        let (rows, cols) = self.parser.screen().size();
+        let max_row = (self.total_scrollback + usize::from(rows)).saturating_sub(1) as isize;
+        let sr = sr.clamp(0, max_row);
+        let er = er.clamp(0, max_row);
+        if sr > er {
+            return None;
+        }
+        let saved_scroll = self.parser.screen().scrollback();
+        let out = extract_selection_text(
+            &mut self.parser,
+            self.total_scrollback,
+            rows,
+            cols,
+            sr,
+            sc,
+            er,
+            ec,
+        );
+        self.parser.set_scrollback(saved_scroll);
+        self.scroll = self.parser.screen().scrollback();
+        let cleaned: Vec<String> = out
             .split('\n')
             .map(|l| l.trim_end().to_string())
             .collect();
@@ -430,8 +498,9 @@ impl TerminalPane {
 
     pub fn select_all(&mut self) {
         let (rows, cols) = self.parser.screen().size();
+        let last_row = (self.total_scrollback + usize::from(rows)).saturating_sub(1) as isize;
         self.sel_anchor = Some((0, 0));
-        self.sel_head = Some((rows.saturating_sub(1), cols.saturating_sub(1)));
+        self.sel_head = Some((last_row, cols.saturating_sub(1)));
         self.sel_active = true;
     }
 
@@ -504,10 +573,12 @@ impl TerminalPane {
         let h = area.height.min(srows);
         let w = area.width.min(scols);
         let sel = self.selection_range();
+        let visible_top = full_buffer_row(self.total_scrollback, self.scroll, 0);
         let cursor = {
             let screen = self.parser.screen();
             let buf = f.buffer_mut();
             for row in 0..h {
+                let full_row = visible_top + row as isize;
                 for col in 0..w {
                     let Some(cell) = screen.cell(row, col) else {
                         continue;
@@ -531,8 +602,8 @@ impl TerminalPane {
                         std::mem::swap(&mut fg, &mut bg);
                     }
                     if let Some((sr, sc, er, ec)) = sel {
-                        let after_start = (row, col) >= (sr, sc);
-                        let before_end = (row, col) <= (er, ec);
+                        let after_start = (full_row, col) >= (sr, sc);
+                        let before_end = (full_row, col) <= (er, ec);
                         if after_start && before_end {
                             bg = theme.selection_bg;
                             fg = theme.selection_fg;
@@ -598,6 +669,59 @@ impl Drop for TerminalPane {
             let _ = self.child.kill();
         }
     }
+}
+
+fn full_buffer_row(total_scrollback: usize, scroll: usize, viewport_row: u16) -> isize {
+    total_scrollback as isize - scroll as isize + viewport_row as isize
+}
+
+fn extend_selection(
+    start: (isize, u16),
+    end: (isize, u16),
+    target: (isize, u16),
+) -> ((isize, u16), (isize, u16)) {
+    let anchor = if target < start { end } else { start };
+    (anchor, target)
+}
+
+fn extract_selection_text(
+    parser: &mut vt100::Parser,
+    total_scrollback: usize,
+    rows: u16,
+    cols: u16,
+    sr: isize,
+    sc: u16,
+    er: isize,
+    ec: u16,
+) -> String {
+    let mut out = String::new();
+    let total = total_scrollback as isize;
+    for full in sr..=er {
+        let desired = if full <= total {
+            (total - full).clamp(0, total) as usize
+        } else {
+            0
+        };
+        parser.set_scrollback(desired);
+        let top = total - parser.screen().scrollback() as isize;
+        let vr = full - top;
+        if vr < 0 || vr >= rows as isize {
+            continue;
+        }
+        let vr = vr as u16;
+        let start_col = if full == sr { sc } else { 0 };
+        let end_col = if full == er { (ec + 1).min(cols) } else { cols };
+        if end_col > start_col {
+            let row_text = parser
+                .screen()
+                .contents_between(vr, start_col, vr, end_col);
+            out.push_str(&row_text);
+        }
+        if full < er && !parser.screen().row_wrapped(vr) {
+            out.push('\n');
+        }
+    }
+    out
 }
 
 fn cell_char(screen: &vt100::Screen, row: u16, col: u16) -> Option<char> {
@@ -865,9 +989,60 @@ mod tests {
         assert_eq!(encode_key(&key(KeyCode::F(5), KeyModifiers::NONE), false).unwrap(), b"\x1b[15~");
     }
 
+    fn parser_total_scrollback(parser: &mut vt100::Parser) -> usize {
+        let saved = parser.screen().scrollback();
+        parser.set_scrollback(usize::MAX / 2);
+        let total = parser.screen().scrollback();
+        parser.set_scrollback(saved);
+        total
+    }
+
+    fn test_parser(rows: u16, cols: u16, scrollback: usize) -> vt100::Parser {
+        vt100::Parser::new(rows, cols, scrollback)
+    }
+
+    #[test]
+    fn selection_coordinates_stay_anchored_across_scrollback() {
+        // 4 visible rows, 10 lines written => 7 lines in scrollback and
+        // L7/L8/L9/blank on the live screen.
+        assert_eq!(full_buffer_row(7, 0, 0), 7);
+        assert_eq!(full_buffer_row(7, 3, 0), 4);
+        // Content that was at viewport row 0 with scroll=0 is at viewport row
+        // 3 after scrolling up three lines: the full-buffer row is unchanged.
+        assert_eq!(full_buffer_row(7, 0, 0), full_buffer_row(7, 3, 3));
+    }
+
+    #[test]
+    fn extracts_selection_text_across_scrollback_rows() {
+        let mut parser = test_parser(4, 20, 100);
+        for i in 0..10 {
+            parser.process(format!("line {i}\r\n").as_bytes());
+        }
+        let total = parser_total_scrollback(&mut parser);
+        assert_eq!(total, 7);
+        let out = extract_selection_text(&mut parser, total, 4, 20, 1, 0, 7, 5);
+        assert_eq!(
+            out,
+            "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7"
+        );
+    }
+
+    #[test]
+    fn shift_extension_keeps_existing_selection_in_both_directions() {
+        // Existing selection spans rows 10..12. Extending downward to row 35
+        // keeps row 10 as the anchor; extending upward to row 5 keeps row 12.
+        let (anchor, head) = extend_selection((10, 0), (12, 4), (35, 2));
+        assert_eq!(anchor, (10, 0));
+        assert_eq!(head, (35, 2));
+
+        let (anchor, head) = extend_selection((10, 0), (12, 4), (5, 7));
+        assert_eq!(anchor, (12, 4));
+        assert_eq!(head, (5, 7));
+    }
+
     #[test]
     fn finds_word_and_line_bounds() {
-        let mut parser = vt100::Parser::new(4, 20, 0);
+        let mut parser = test_parser(4, 20, 0);
         parser.process(b"  hello world   \r\nsecond line\r\nx\r\n");
         let screen = parser.screen();
         assert_eq!(word_bounds(screen, 0, 5), Some((0, 2, 6)));

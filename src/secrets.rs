@@ -83,13 +83,17 @@ impl Vault {
     }
 
     pub fn create(password: &str) -> Result<Self> {
-        if Self::exists() {
+        Self::create_at(Self::path(), password)
+    }
+
+    fn create_at(path: PathBuf, password: &str) -> Result<Self> {
+        if path.is_file() {
             bail!("a vault already exists");
         }
         let salt = random_bytes::<16>();
         let key = derive_key(password, &salt)?;
         let v = Vault {
-            path: Self::path(),
+            path,
             key,
             salt,
             entries: BTreeMap::new(),
@@ -99,7 +103,10 @@ impl Vault {
     }
 
     pub fn unlock(password: &str) -> Result<Self> {
-        let path = Self::path();
+        Self::unlock_at(Self::path(), password)
+    }
+
+    fn unlock_at(path: PathBuf, password: &str) -> Result<Self> {
         let raw = std::fs::read_to_string(&path).context("cannot read vault file")?;
         let file: VaultFile = serde_json::from_str(&raw).context("vault file is corrupt")?;
         let salt_vec = B64.decode(&file.salt).context("bad salt")?;
@@ -172,6 +179,16 @@ impl Vault {
         self.key = key;
         self.salt = salt;
         self.save()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn create_for_test(path: PathBuf, password: &str) -> Result<Self> {
+        Self::create_at(path, password)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn unlock_for_test(path: PathBuf, password: &str) -> Result<Self> {
+        Self::unlock_at(path, password)
     }
 }
 

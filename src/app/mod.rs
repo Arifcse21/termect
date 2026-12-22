@@ -505,6 +505,9 @@ pub enum Pending {
     OpenSession {
         session: Session,
     },
+    DeleteSession {
+        id: String,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -718,6 +721,8 @@ pub struct App {
     pub overlay_hit_start: usize,
     pub cursor_override: Option<(u16, u16)>,
     pub drag: Option<Drag>,
+    pub drag_pointer: Option<(u16, u16)>,
+    pub drag_auto_scroll_at: Option<Instant>,
     pub files_list_rect: Rect,
     pub sidebar_list_rect: Rect,
     pub last_click: Option<(Instant, Hit)>,
@@ -782,6 +787,8 @@ impl App {
             overlay_hit_start: 0,
             cursor_override: None,
             drag: None,
+            drag_pointer: None,
+            drag_auto_scroll_at: None,
             files_list_rect: Rect::default(),
             sidebar_list_rect: Rect::default(),
             last_click: None,
@@ -1152,6 +1159,7 @@ impl App {
         self.poll_files();
         self.poll_stats();
         self.update_idle_matrix();
+        self.tick_drag_autoscroll();
         self.poll_update_check();
         self.normalize_focus();
         self.auto_lock_vault_if_idle();
