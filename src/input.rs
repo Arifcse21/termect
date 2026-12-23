@@ -21,6 +21,10 @@ pub enum Action {
     PrevTab,
     SelectTab(usize),
     CloseTab,
+    SplitDown,
+    SplitRight,
+    NextPane,
+    PrevPane,
     Reconnect,
     RenameTab,
     ToggleLog,
@@ -79,6 +83,10 @@ impl Action {
             Action::PrevTab => "prev-tab".into(),
             Action::SelectTab(n) => format!("tab-{n}"),
             Action::CloseTab => "close-tab".into(),
+            Action::SplitDown => "split-down".into(),
+            Action::SplitRight => "split-right".into(),
+            Action::NextPane => "next-pane".into(),
+            Action::PrevPane => "prev-pane".into(),
             Action::Reconnect => "reconnect".into(),
             Action::RenameTab => "rename-tab".into(),
             Action::ToggleLog => "toggle-log".into(),
@@ -152,6 +160,10 @@ impl Action {
             "next-tab" => Action::NextTab,
             "prev-tab" => Action::PrevTab,
             "close-tab" => Action::CloseTab,
+            "split-down" => Action::SplitDown,
+            "split-right" => Action::SplitRight,
+            "next-pane" => Action::NextPane,
+            "prev-pane" => Action::PrevPane,
             "reconnect" => Action::Reconnect,
             "rename-tab" => Action::RenameTab,
             "toggle-log" => Action::ToggleLog,
@@ -203,11 +215,15 @@ impl Action {
             Action::OpenSelected => "Open selected session".into(),
             Action::QuickConnect => "Quick connect (user@host:port)…".into(),
             Action::ImportSshConfig => "Import hosts from ~/.ssh/config".into(),
-            Action::NextTab => "Next tab".into(),
-            Action::PrevTab => "Previous tab".into(),
-            Action::SelectTab(n) => format!("Go to tab {n}"),
-            Action::CloseTab => "Close current tab".into(),
-            Action::Reconnect => "Reconnect current tab".into(),
+            Action::NextTab => "Next workspace".into(),
+            Action::PrevTab => "Previous workspace".into(),
+            Action::SelectTab(n) => format!("Go to workspace {n}"),
+            Action::CloseTab => "Close current pane or tab".into(),
+            Action::SplitDown => "Split pane down (new local terminal)".into(),
+            Action::SplitRight => "Split pane right (new local terminal)".into(),
+            Action::NextPane => "Focus next split pane".into(),
+            Action::PrevPane => "Focus previous split pane".into(),
+            Action::Reconnect => "Reconnect current pane".into(),
             Action::RenameTab => "Rename current tab…".into(),
             Action::ToggleLog => "Toggle session logging".into(),
             Action::ClearScrollback => "Clear terminal scrollback".into(),
@@ -223,7 +239,7 @@ impl Action {
             Action::ToggleSidebar => "Toggle sessions sidebar".into(),
             Action::ToggleFiles => "Toggle SFTP/S3 file browser".into(),
             Action::ToggleTheme => "Cycle color theme".into(),
-            Action::FocusNext => "Focus next pane".into(),
+            Action::FocusNext => "Cycle focus (sidebar/terminal/files)".into(),
             Action::FocusSidebar => "Focus sessions sidebar".into(),
             Action::FocusTerminal => "Focus terminal".into(),
             Action::FocusFiles => "Focus file browser".into(),
@@ -258,7 +274,15 @@ impl Action {
             | Action::ImportSshConfig
             | Action::Reconnect
             | Action::OpenSession(_) => "Session",
-            Action::NextTab | Action::PrevTab | Action::SelectTab(_) | Action::CloseTab | Action::RenameTab => "Tabs",
+            Action::NextTab
+            | Action::PrevTab
+            | Action::SelectTab(_)
+            | Action::CloseTab
+            | Action::RenameTab
+            | Action::SplitDown
+            | Action::SplitRight
+            | Action::NextPane
+            | Action::PrevPane => "Tabs",
             Action::Copy | Action::Paste | Action::ToggleLog | Action::ClearScrollback | Action::ToggleMulti => "Terminal",
             Action::ScrollUp
             | Action::ScrollDown
@@ -302,6 +326,10 @@ impl Action {
             Reconnect,
             RenameTab,
             CloseTab,
+            SplitDown,
+            SplitRight,
+            NextPane,
+            PrevPane,
             NextTab,
             PrevTab,
             Palette,

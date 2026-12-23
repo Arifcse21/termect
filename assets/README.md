@@ -11,6 +11,7 @@
 | `termect-mark.svg` | Transparent mark only, for dark backgrounds |
 | `termect-logo.svg` | Horizontal lockup with light wordmark, for dark backgrounds |
 | `termect-logo-on-light.svg` | Horizontal lockup with dark wordmark, for light backgrounds |
+| `termect-logo-banner.svg` | Self-contained dark card with light wordmark, readable on both light and dark backgrounds (used in README) |
 
 ## Palette
 

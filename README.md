@@ -1,9 +1,8 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/termect-logo.svg">
-    <img src="assets/termect-logo-on-light.svg" alt="Termect" width="560">
-  </picture>
+  <img src="https://raw.githubusercontent.com/Arifcse21/termect/refs/heads/main/assets/termect-logo.svg" alt="Termect" width="560">
 </p>
+
+![GitHub Downloads (all assets, all releases)](https://img.shields.io/github/downloads/Arifcse21/termect/total)
 
 # Termect
 
@@ -30,13 +29,22 @@ logging, multi-exec broadcast and more.
 
 ## Features
 
-- **Tabs & panes** — multiple PTY tabs (local shell, SSH, SFTP, telnet, serial), rename,
-  reconnect, close confirmation, clickable tab bar, session sidebar, SFTP/S3 file panel.
-- **Mouse support** — click tabs, sidebar sessions (RDP/VNC launch on click;
+- **Workspaces & split panes** — multiple PTY workspaces (local shell, SSH, SFTP,
+  telnet, serial), rename, reconnect, close confirmation, clickable tab bar, session
+  sidebar, SFTP/S3 file panel. Drag a workspace tab onto the top, bottom, left or
+  right edge of a visible pane to split it; drag the divider to resize. Layouts are
+  runtime-only and are not saved to disk.
+- **Traditional exit** — typing `exit` in a local shell, or logging out of an SSH
+  session, closes that pane. Closing the last pane also closes its workspace. Set
+  `close_tab_on_exit = false` in `config.toml` to keep exited tabs open.
+- **Local command sessions** — a Local session has an optional **Command** field
+  (alongside Local dir). Opening it runs that single-line CLI command, app or script
+  through your shell in that directory; leave it blank for a normal interactive shell.
+- **Mouse support** — click workspace tabs, sidebar sessions (RDP/VNC launch on click;
   other sessions double-click to open), menu bar
-  dropdowns, modal buttons, screen focus, scroll wheel in terminal scrollback, and
-  drag selection (copy with `Ctrl+Shift+C`, paste with `Ctrl+Shift+V`; triple-click
-  selects a line). Mouse is forwarded to full-screen
+  dropdowns, modal buttons, pane headers, dividers, screen focus, scroll wheel in
+  terminal scrollback, and drag selection (copy with `Ctrl+Shift+C`, paste with
+  `Ctrl+Shift+V`; triple-click selects a line). Mouse is forwarded to full-screen
   apps that request it.
 - **Terminal emulation** — `vt100` emulator with scrollback (default 10,000 lines),
   256-color / truecolor, alternate screen, bracketed paste, mouse reporting,
@@ -225,17 +233,19 @@ Default bindings (also shown in F1 help and the menus):
 | Toggle SFTP/S3 file browser | `F3`, `Ctrl+Shift+F` |
 | Tunnels manager | `F4` |
 | Refresh file listing | `F5` |
-| Focus next pane | `F6` |
+| Cycle focus (sidebar/terminal/files) | `F6` |
 | Menu bar | `F9` |
 | Command palette | `Ctrl+P`, `Ctrl+Shift+P` |
 | New local tab | `Ctrl+Shift+T` |
 | New session… | `Ctrl+Shift+N` |
 | Quick connect… | `Ctrl+Shift+O` |
-| Close tab | `Ctrl+Shift+W` |
+| Close focused pane or tab | `Ctrl+Shift+W`, `Ctrl+B` then `w` |
+| Split pane down / right | `Ctrl+B` then `-` / `v` |
+| Focus next / previous split pane | `Ctrl+B` then `]` / `[` |
 | Rename tab | Tabs ▸ Rename current tab |
-| Reconnect tab | `Ctrl+Shift+R` |
-| Next / previous tab | `Ctrl+Tab` / `Ctrl+Shift+Tab`, `Alt+Left` / `Alt+Right` |
-| Select tab 1–9 | `Alt+1` … `Alt+9` |
+| Reconnect pane | `Ctrl+Shift+R` |
+| Next / previous workspace | `Ctrl+Tab` / `Ctrl+Shift+Tab`, `Alt+Left` / `Alt+Right` |
+| Select workspace 1–9 | `Alt+1` … `Alt+9` |
 | Quit | `Alt+Q` |
 | Copy selection | `Ctrl+Shift+C` |
 | Paste from clipboard | `Ctrl+Shift+V` |
@@ -248,7 +258,7 @@ Default bindings (also shown in F1 help and the menus):
 | Scroll up / down | `Shift+Up` / `Shift+Down` |
 | Page up / down | `Shift+PgUp` / `Shift+PgDn` |
 | Scroll to top / bottom | `Ctrl+Shift+Home` / `Ctrl+Shift+End` |
-| Leader key | `Ctrl+B`, then `t n o w p s f m l r h q g e`, `1–9`, arrows |
+| Leader key | `Ctrl+B`, then `t n o w v - ] [ p s f m l r h q g e`, `1–9`, arrows |
 
 Type while the terminal pane is focused and input goes to the shell; when the sidebar
 or file panel is focused, arrow keys navigate and `Enter` opens. In the sidebar,
@@ -261,8 +271,11 @@ and every button is clickable.
 
 ## Mouse
 
-- **Tab bar**: click to switch, click `×` to close, click `+` to add a local tab,
-  middle-click to close.
+- **Workspace tab bar**: click to switch, click `×` to close the whole workspace,
+  click `+` to add a local tab, middle-click to close. Drag a tab onto the top,
+  bottom, left or right edge of a visible pane to merge the workspace into a split;
+  dropping in the middle cancels. The dragged tab switches only if you release
+  without moving.
 - **Sidebar**: click a folder to collapse/expand it; single click selects a session,
   double-click opens it; RDP/VNC sessions launch their GUI client on single click.
   Clicking empty sidebar space, the filter, or New/Import clears the current
@@ -270,6 +283,9 @@ and every button is clickable.
 - **Menu bar**: click a title to open its dropdown, click outside to dismiss.
 - **File browser**: click a row to select, double-click a directory to enter,
   scroll wheel scrolls. Buttons in the panel footer are clickable.
+- **Split panes**: click a pane header or its terminal to focus it; click `×` in a
+  pane header to close that pane. Drag the divider between panes to resize. Wheel
+  scrolling follows the pane under the pointer.
 - **Terminal**: click to focus, drag to select, scroll wheel for scrollback. Dragging
   to the top/bottom edge auto-scrolls while extending the selection; Shift+drag
   extends an existing selection (including after scrolling). Copy with
@@ -305,7 +321,7 @@ collapsed_groups = []       # folders collapsed in the sidebar
 files_panel = false
 files_width = 44
 confirm_close = true
-close_tab_on_exit = false
+close_tab_on_exit = true   # `exit` / SSH logout closes the pane; last pane closes the workspace
 bell = true
 download_dir = "/home/you/Downloads"
 leader = "ctrl+b"
@@ -334,7 +350,9 @@ timestamps = false
   auth, key_path, password_key, proxy_jump, x11, compression, keepalive, extra_args,
   startup, local_cwd, serial_baud, color, note, s3_endpoint, s3_region, s3_profile,
   s3_access_key, s3_bucket). Prefer editing them through the UI
-  (Session ▸ New/Edit session) so validation applies. For S3 sessions, `s3_bucket`
+  (Session ▸ New/Edit session) so validation applies. `startup` is the SSH startup
+  command or, for Local sessions, the single-line Command run on opening.
+  For S3 sessions, `s3_bucket`
   is the optional starting bucket/prefix and the secret access key (when Auth is
   password) is stored in the vault under the session's `password_key`.
 - `tunnels.toml` stores `[[tunnels]]` entries (id, name, session_id, direction,

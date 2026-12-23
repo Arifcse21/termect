@@ -71,13 +71,17 @@ fn render_help(app: &App, f: &mut Frame, area: Rect, theme: &Theme, hits: &mut V
         (Action::NewTab, "new local tab"),
         (Action::NewSession, "new saved session…"),
         (Action::QuickConnect, "quick connect…"),
-        (Action::CloseTab, "close current tab"),
-        (Action::Reconnect, "reconnect tab"),
-        (Action::NextTab, "next tab"),
-        (Action::PrevTab, "previous tab"),
+        (Action::CloseTab, "close focused pane/tab"),
+        (Action::SplitDown, "split pane down"),
+        (Action::SplitRight, "split pane right"),
+        (Action::NextPane, "focus next split pane"),
+        (Action::PrevPane, "focus previous split pane"),
+        (Action::Reconnect, "reconnect pane"),
+        (Action::NextTab, "next workspace"),
+        (Action::PrevTab, "previous workspace"),
         (Action::ToggleSidebar, "toggle sessions sidebar"),
         (Action::ToggleFiles, "toggle SFTP/S3 browser"),
-        (Action::FocusNext, "focus next pane"),
+        (Action::FocusNext, "cycle sidebar/terminal/files focus"),
         (Action::Tunnels, "port-forwarding tunnels"),
         (Action::ImportSshConfig, "import ~/.ssh/config"),
         (Action::ToggleMulti, "multi-exec broadcast"),
@@ -156,7 +160,7 @@ fn render_help(app: &App, f: &mut Frame, area: Rect, theme: &Theme, hits: &mut V
         .map(|c| c.display())
         .unwrap_or_else(|| "Ctrl+B".to_string());
     let leader_text = format!(
-        "{leader} then: t new tab · n new session · o quick connect · w close tab · p palette · s sidebar · f files · m multi-exec · l logging · r reconnect · g tunnels · e focus files · h help · q quit · 1–9 or ←/→ switch tabs"
+        "{leader} then: t new tab · n new session · o quick connect · w close pane/tab · v split right · - split down · ] next pane · [ previous pane · p palette · s sidebar · f files · m multi-exec · l logging · r reconnect · g tunnels · e focus files · h help · q quit · 1–9 or ←/→ switch workspaces"
     );
     for l in wrap_text(&leader_text, pad_inner.max(10)) {
         lines.push(vec![(l, s_fg)]);
@@ -165,7 +169,7 @@ fn render_help(app: &App, f: &mut Frame, area: Rect, theme: &Theme, hits: &mut V
     lines.push(vec![]);
     lines.push(vec![("Mouse".to_string(), s_section)]);
     for l in wrap_text(
-        "Click tabs, sidebar folders/sessions, files and menu items. Click a folder to collapse or expand it. Double-click a session or file to open it (RDP/VNC sessions launch on single click); middle-click a tab to close it. Drag over terminal text to select; dragging to the top/bottom edge auto-scrolls scrollback while extending the selection. Copy with Ctrl+Shift+C; triple-click selects a line. Shift+drag extends an existing selection even after scrolling. Wheel scrolls scrollback and lists. Hold Shift over a mouse-aware terminal app to send events to the app and select text instead.",
+        "Click workspace tabs, sidebar folders/sessions, files and menu items. Click a folder to collapse or expand it. Double-click a session or file to open it (RDP/VNC sessions launch on single click); middle-click a tab to close its workspace. Drag a workspace tab onto the top, bottom, left or right edge of a visible pane to split; drop in the middle to cancel. Drag the divider between panes to resize. Click a pane header or terminal to focus it; click × in a pane header to close that pane. Drag over terminal text to select; dragging to the top/bottom edge auto-scrolls scrollback while extending the selection. Copy with Ctrl+Shift+C; triple-click selects a line. Shift+drag extends an existing selection even after scrolling. Wheel scrolls the pane under the pointer and lists. Hold Shift over a mouse-aware terminal app to send events to the app and select text instead.",
         pad_inner.max(10),
     ) {
         lines.push(vec![(l, s_fg)]);

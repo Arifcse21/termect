@@ -5,6 +5,12 @@ mod input;
 mod stats;
 mod tunnels;
 mod update;
+mod workspace;
+
+#[allow(unused_imports)]
+pub use self::workspace::{
+    DropPreview, DropZone, LayoutNode, PaneGeom, SplitAxis, SplitGeom, SplitNode, TabDrag, Workspace,
+};
 
 use std::collections::BTreeSet;
 use std::io::Stdout;
@@ -155,6 +161,34 @@ pub struct Tab {
     pub stats: Option<crate::stats::StatsSnapshot>,
     pub stats_rx: Option<Receiver<Result<crate::stats::SystemStats, String>>>,
     pub stats_last_poll: Option<Instant>,
+}
+
+impl Tab {
+    /// Title shown in the tab bar, pane headers and file panel.
+    ///
+    /// SSH/SFTP tabs show only the server IP/host (plus a non-default port) —
+    /// never the username, which stays in the session edit form and is still
+    /// used for the connection. A tab the user explicitly renamed keeps the
+    /// custom title.
+    pub fn display_title(&self) -> String {
+        if self.custom_title {
+            return self.title.clone();
+        }
+        if let Some(spec) = &self.ssh {
+            let host = crate::session::host_only_display(&spec.host);
+            if !host.is_empty() {
+                let port = spec.effective_port();
+                return if port == 22 {
+                    host
+                } else if host.contains(':') {
+                    format!("[{}]:{}", host, port)
+                } else {
+                    format!("{}:{}", host, port)
+                };
+            }
+        }
+        self.title.clone()
+    }
 }
 
 #[derive(Clone)]
@@ -466,6 +500,7 @@ impl FormState {
 pub enum ConfirmAction {
     Quit,
     CloseTab(usize),
+    CloseWorkspace(usize),
     DeleteSession(String),
     DeleteTunnel(String),
     DeleteFile {
@@ -537,8 +572,11 @@ pub struct Toast {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Hit {
-    Tab(usize),
-    TabClose(usize),
+    WorkspaceTab(usize),
+    WorkspaceClose(usize),
+    PaneFocus(usize),
+    PaneClose(usize),
+    SplitDivider(usize),
     TabNew,
     SidebarBlank,
     SidebarGroup(String),
@@ -691,6 +729,10 @@ pub struct App {
     pub tabs: Vec<Tab>,
     pub active: usize,
     pub next_tab_id: usize,
+    pub workspaces: Vec<Workspace>,
+    pub active_workspace: usize,
+    pub next_workspace_id: usize,
+    pub next_split_id: usize,
     pub focus: Focus,
     pub multi_exec: bool,
     pub leader_pending: bool,
@@ -723,6 +765,12 @@ pub struct App {
     pub drag: Option<Drag>,
     pub drag_pointer: Option<(u16, u16)>,
     pub drag_auto_scroll_at: Option<Instant>,
+    pub tab_drag: Option<TabDrag>,
+    pub drop_preview: Option<DropPreview>,
+    pub split_drag: Option<usize>,
+    pub pane_geoms: Vec<PaneGeom>,
+    pub split_geoms: Vec<SplitGeom>,
+    pub workspace_content_rect: Rect,
     pub files_list_rect: Rect,
     pub sidebar_list_rect: Rect,
     pub last_click: Option<(Instant, Hit)>,
@@ -761,6 +809,10 @@ impl App {
             tabs: Vec::new(),
             active: 0,
             next_tab_id: 1,
+            workspaces: Vec::new(),
+            active_workspace: 0,
+            next_workspace_id: 1,
+            next_split_id: 1,
             focus: Focus::Terminal,
             multi_exec: false,
             leader_pending: false,
@@ -789,6 +841,12 @@ impl App {
             drag: None,
             drag_pointer: None,
             drag_auto_scroll_at: None,
+            tab_drag: None,
+            drop_preview: None,
+            split_drag: None,
+            pane_geoms: Vec::new(),
+            split_geoms: Vec::new(),
+            workspace_content_rect: Rect::default(),
             files_list_rect: Rect::default(),
             sidebar_list_rect: Rect::default(),
             last_click: None,
@@ -1009,6 +1067,10 @@ impl App {
             stats_rx: None,
             stats_last_poll: None,
         });
+        let workspace_id = self.next_workspace_id;
+        self.next_workspace_id = self.next_workspace_id.saturating_add(1);
+        self.workspaces.push(Workspace::new(workspace_id, id));
+        self.active_workspace = self.workspaces.len() - 1;
         self.active = self.tabs.len() - 1;
         self.focus = Focus::Terminal;
         self.ensure_files_for_active();
@@ -1022,6 +1084,10 @@ impl App {
     pub fn select_tab_index(&mut self, idx: usize) {
         if idx < self.tabs.len() {
             self.active = idx;
+            if let Some(ws_idx) = self.workspace_index_for_tab(self.tabs[idx].id) {
+                self.active_workspace = ws_idx;
+                self.workspaces[ws_idx].focused = self.tabs[idx].id;
+            }
             let s3_browser = self.files.as_ref().map(|f| f.is_s3()).unwrap_or(false);
             if self.focus == Focus::Files && self.tabs[idx].ssh.is_none() && !s3_browser {
                 self.focus = Focus::Terminal;
@@ -1033,29 +1099,29 @@ impl App {
     }
 
     pub fn select_tab_n(&mut self, n: usize) {
-        if n >= 1 && n <= self.tabs.len() {
-            self.select_tab_index(n - 1);
+        if n >= 1 && n <= self.workspaces.len() {
+            self.select_workspace_index(n - 1);
         }
     }
 
     pub fn next_tab(&mut self) {
-        if self.tabs.is_empty() {
+        if self.workspaces.is_empty() {
             return;
         }
-        let idx = (self.active + 1) % self.tabs.len();
-        self.select_tab_index(idx);
+        let idx = (self.active_workspace + 1) % self.workspaces.len();
+        self.select_workspace_index(idx);
     }
 
     pub fn prev_tab(&mut self) {
-        if self.tabs.is_empty() {
+        if self.workspaces.is_empty() {
             return;
         }
-        let idx = if self.active == 0 {
-            self.tabs.len() - 1
+        let idx = if self.active_workspace == 0 {
+            self.workspaces.len() - 1
         } else {
-            self.active - 1
+            self.active_workspace - 1
         };
-        self.select_tab_index(idx);
+        self.select_workspace_index(idx);
     }
 
     pub fn focus_next(&mut self) {

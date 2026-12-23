@@ -12,7 +12,7 @@ use crate::tools::Tool;
 use crate::util;
 
 use super::{
-    App, Confirm, ConfirmAction, Focus, FormKind, FormState, Modal, PaletteItem, Pending,
+    App, Confirm, ConfirmAction, DropZone, Focus, FormKind, FormState, Modal, PaletteItem, Pending,
     SidebarRow, TabKind,
 };
 
@@ -148,6 +148,10 @@ impl App {
                     self.toast_err("No tab to close");
                 }
             }
+            Action::SplitDown => self.split_active_new_local(DropZone::Bottom),
+            Action::SplitRight => self.split_active_new_local(DropZone::Right),
+            Action::NextPane => self.focus_relative_pane(1),
+            Action::PrevPane => self.focus_relative_pane(-1),
             Action::Reconnect => self.reconnect_active(),
             Action::RenameTab => self.open_rename_tab_form(),
             Action::ToggleLog => self.toggle_logging(),
@@ -272,10 +276,15 @@ impl App {
     pub fn request_close_tab(&mut self, tab_id: usize) {
         let Some(idx) = self.tab_index_by_id(tab_id) else { return };
         let tab = &self.tabs[idx];
+        let multi_pane = self
+            .workspace_index_for_tab(tab_id)
+            .and_then(|ws_idx| self.workspaces.get(ws_idx))
+            .map(|workspace| workspace.pane_count() > 1)
+            .unwrap_or(false);
         if self.cfg.confirm_close && tab.pane.is_alive() {
             let title = tab.title.clone();
             self.modal = Modal::Confirm(Confirm {
-                title: "Close tab".into(),
+                title: if multi_pane { "Close pane" } else { "Close tab" }.into(),
                 body: format!("Close ‘{title}’? The running process will be terminated."),
                 action: ConfirmAction::CloseTab(tab_id),
             });
@@ -284,21 +293,152 @@ impl App {
         }
     }
 
+    pub fn request_close_workspace(&mut self, workspace_id: usize) {
+        let Some(ws_idx) = self.workspace_index_by_id(workspace_id) else {
+            return;
+        };
+        let workspace = &self.workspaces[ws_idx];
+        let pane_ids = workspace.pane_ids();
+        let pane_count = pane_ids.len();
+        let running = pane_ids
+            .iter()
+            .filter_map(|id| self.tab_index_by_id(*id))
+            .filter(|idx| self.tabs[*idx].pane.is_alive())
+            .count();
+        if self.cfg.confirm_close && running > 0 {
+            let title = self
+                .workspace_focused_tab(workspace)
+                .map(|tab| tab.title.clone())
+                .unwrap_or_else(|| "workspace".to_string());
+            let body = if pane_count > 1 {
+                format!(
+                    "Close workspace ‘{title}’ with {pane_count} panes? Running processes will be terminated."
+                )
+            } else {
+                format!("Close ‘{title}’? The running process will be terminated.")
+            };
+            self.modal = Modal::Confirm(Confirm {
+                title: if pane_count > 1 {
+                    "Close workspace"
+                } else {
+                    "Close tab"
+                }
+                .into(),
+                body,
+                action: ConfirmAction::CloseWorkspace(workspace_id),
+            });
+        } else {
+            self.close_workspace_by_id(workspace_id);
+        }
+    }
+
     pub fn close_tab_by_id(&mut self, tab_id: usize) {
         let Some(idx) = self.tab_index_by_id(tab_id) else { return };
+        let Some(ws_idx) = self.workspace_index_for_tab(tab_id) else {
+            // Defensive fallback for a pane that somehow lost its workspace.
+            let mut tab = self.tabs.remove(idx);
+            tab.pane.shutdown();
+            self.reconcile_active();
+            self.ensure_files_for_active();
+            return;
+        };
+        let workspace_id = self.workspaces[ws_idx].id;
+        if self.workspaces[ws_idx].pane_count() <= 1 {
+            self.close_workspace_by_id(workspace_id);
+            return;
+        }
+
+        let active_id = self.tabs.get(self.active).map(|tab| tab.id);
+        let was_focused = self.workspaces[ws_idx].focused == tab_id;
+        if was_focused {
+            self.workspaces[ws_idx].layout.remove_leaf(tab_id);
+            let new_focus = self.workspaces[ws_idx].layout.first_pane();
+            self.workspaces[ws_idx].focused = new_focus;
+        } else {
+            self.workspaces[ws_idx].layout.remove_leaf(tab_id);
+        }
+
         let mut tab = self.tabs.remove(idx);
         tab.pane.shutdown();
-        if self.active >= self.tabs.len() {
-            self.active = self.tabs.len().saturating_sub(1);
-        }
         if self.files.as_ref().map(|f| f.tab_id) == Some(tab_id) {
             self.files = None;
         }
+        if active_id == Some(tab_id) {
+            self.active_workspace = ws_idx;
+            let focused = self.workspaces[ws_idx].focused;
+            self.active = self.tab_index_by_id(focused).unwrap_or(0);
+        } else if let Some(active_id) = active_id {
+            if let Some(active_idx) = self.tab_index_by_id(active_id) {
+                self.active = active_idx;
+            }
+        }
+        self.reconcile_active();
         if self.files.is_none() && self.focus == Focus::Files {
             self.focus = Focus::Terminal;
         }
         self.ensure_files_for_active();
-        self.toast_info(format!("Closed tab ‘{}’", tab.title));
+        self.toast_info(format!("Closed pane ‘{}’", tab.title));
+    }
+
+    pub fn close_workspace_by_id(&mut self, workspace_id: usize) {
+        let Some(ws_idx) = self.workspace_index_by_id(workspace_id) else {
+            return;
+        };
+        if self
+            .tab_drag
+            .as_ref()
+            .map(|drag| drag.workspace == workspace_id)
+            .unwrap_or(false)
+        {
+            self.tab_drag = None;
+            self.drop_preview = None;
+        }
+        let active_id = self.tabs.get(self.active).map(|tab| tab.id);
+        let workspace = self.workspaces.remove(ws_idx);
+        let pane_ids = workspace.pane_ids();
+        let title = self
+            .tabs
+            .iter()
+            .find(|tab| pane_ids.contains(&tab.id))
+            .map(|tab| tab.title.clone())
+            .unwrap_or_else(|| "workspace".to_string());
+        let pane_count = pane_ids.len();
+        for tab_id in pane_ids {
+            if let Some(idx) = self.tab_index_by_id(tab_id) {
+                let mut tab = self.tabs.remove(idx);
+                tab.pane.shutdown();
+            }
+            if self.files.as_ref().map(|f| f.tab_id) == Some(tab_id) {
+                self.files = None;
+            }
+        }
+
+        if self.workspaces.is_empty() {
+            self.active = 0;
+            self.active_workspace = 0;
+        } else if let Some(active_id) = active_id {
+            if let Some(active_idx) = self.tab_index_by_id(active_id) {
+                self.active = active_idx;
+                let active_ws = self
+                    .workspace_index_for_tab(active_id)
+                    .unwrap_or(ws_idx.min(self.workspaces.len() - 1));
+                self.active_workspace = active_ws;
+            } else {
+                self.active_workspace = ws_idx.min(self.workspaces.len() - 1);
+            }
+        } else {
+            self.active_workspace = ws_idx.min(self.workspaces.len() - 1);
+        }
+        self.reconcile_active();
+        if self.files.is_none() && self.focus == Focus::Files {
+            self.focus = Focus::Terminal;
+        }
+        self.ensure_files_for_active();
+        if pane_count > 1 {
+            self.toast_info(format!("Closed workspace ‘{title}’ ({pane_count} panes)"));
+        } else {
+            self.toast_info(format!("Closed tab ‘{title}’"));
+        }
     }
 
     pub fn confirm_action(&mut self, action: ConfirmAction) {
@@ -310,6 +450,10 @@ impl App {
             ConfirmAction::CloseTab(id) => {
                 self.modal = Modal::None;
                 self.close_tab_by_id(id);
+            }
+            ConfirmAction::CloseWorkspace(id) => {
+                self.modal = Modal::None;
+                self.close_workspace_by_id(id);
             }
             ConfirmAction::DeleteSession(id) => {
                 self.modal = Modal::None;
@@ -377,7 +521,14 @@ impl App {
         } else {
             util::expand_tilde(session.local_cwd.trim()).display().to_string()
         };
-        let argv = vec![util::shell()];
+        let command = session.startup.trim();
+        let argv = if command.is_empty() {
+            vec![util::shell()]
+        } else {
+            // Run the user's single-line command through their shell so
+            // pipes, chains, ~ and shell syntax work.
+            vec![util::shell(), "-c".into(), command.to_string()]
+        };
         let pane = match TerminalPane::spawn(
             &argv,
             &[],
@@ -1493,6 +1644,10 @@ mod tests {
             tabs: Vec::new(),
             active: 0,
             next_tab_id: 1,
+            workspaces: Vec::new(),
+            active_workspace: 0,
+            next_workspace_id: 1,
+            next_split_id: 1,
             focus: Focus::Terminal,
             multi_exec: false,
             leader_pending: false,
@@ -1521,6 +1676,12 @@ mod tests {
             drag: None,
             drag_pointer: None,
             drag_auto_scroll_at: None,
+            tab_drag: None,
+            drop_preview: None,
+            split_drag: None,
+            pane_geoms: Vec::new(),
+            split_geoms: Vec::new(),
+            workspace_content_rect: Rect::default(),
             files_list_rect: Rect::default(),
             sidebar_list_rect: Rect::default(),
             last_click: None,

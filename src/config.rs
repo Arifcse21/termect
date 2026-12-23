@@ -4,9 +4,20 @@ use std::path::PathBuf;
 
 use crate::util;
 
+/// Current config schema version. Older files omit this field and are
+/// migrated once on load.
+const CONFIG_VERSION: u32 = 1;
+
+fn legacy_config_version() -> u32 {
+    0
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    /// Internal schema version used for one-time migrations.
+    #[serde(default = "legacy_config_version")]
+    pub config_version: u32,
     pub theme: String,
     pub scrollback: usize,
     pub mouse: bool,
@@ -70,6 +81,7 @@ impl Default for LoggingSettings {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            config_version: CONFIG_VERSION,
             theme: "midnight".into(),
             scrollback: 10_000,
             mouse: true,
@@ -80,7 +92,7 @@ impl Default for Config {
             files_width: 44,
             leader: "ctrl+b".into(),
             confirm_close: true,
-            close_tab_on_exit: false,
+            close_tab_on_exit: true,
             bell: true,
             download_dir: util::home().join("Downloads").to_string_lossy().to_string(),
             ssh: SshSettings::default(),
@@ -141,6 +153,10 @@ pub fn default_keybindings() -> BTreeMap<String, String> {
         ("leader+n", "new-session"),
         ("leader+o", "quick-connect"),
         ("leader+w", "close-tab"),
+        ("leader+v", "split-right"),
+        ("leader+-", "split-down"),
+        ("leader+]", "next-pane"),
+        ("leader+[", "prev-pane"),
         ("leader+p", "palette"),
         ("leader+s", "toggle-sidebar"),
         ("leader+f", "toggle-files"),
@@ -184,6 +200,21 @@ fn migrate_keybindings(bindings: &mut BTreeMap<String, String>) {
     }
 }
 
+/// Apply one-time config migrations. Returns true when the config should be
+/// written back so the migration does not run again.
+fn migrate_config(cfg: &mut Config) -> bool {
+    if cfg.config_version >= CONFIG_VERSION {
+        return false;
+    }
+
+    // Before config version 1, keeping a tab open after its process exited was
+    // the default. Traditional terminal behavior is to close the tab/pane.
+    // Existing files that explicitly saved the old default are migrated too.
+    cfg.close_tab_on_exit = true;
+    cfg.config_version = CONFIG_VERSION;
+    true
+}
+
 impl Config {
     pub fn path() -> PathBuf {
         util::config_dir().join("config.toml")
@@ -194,12 +225,16 @@ impl Config {
             Ok(s) => toml::from_str(&s).unwrap_or_default(),
             Err(_) => Config::default(),
         };
+        let migrated = migrate_config(&mut cfg);
         migrate_keybindings(&mut cfg.keybindings);
         for (k, v) in default_keybindings() {
             cfg.keybindings.entry(k).or_insert(v);
         }
         if cfg.scrollback < 100 {
             cfg.scrollback = 100;
+        }
+        if migrated {
+            let _ = cfg.save();
         }
         cfg
     }
@@ -241,5 +276,37 @@ mod tests {
         custom.insert("ctrl+shift+q".to_string(), "copy".to_string());
         migrate_keybindings(&mut custom);
         assert_eq!(custom.get("ctrl+shift+q").map(String::as_str), Some("copy"));
+    }
+
+    #[test]
+    fn close_on_exit_is_the_new_default() {
+        let cfg = Config::default();
+        assert_eq!(cfg.config_version, CONFIG_VERSION);
+        assert!(cfg.close_tab_on_exit);
+    }
+
+    #[test]
+    fn legacy_config_gets_close_on_exit_migration() {
+        let mut cfg: Config = toml::from_str("close_tab_on_exit = false\n").unwrap();
+        assert_eq!(cfg.config_version, 0);
+        assert!(!cfg.close_tab_on_exit);
+
+        assert!(migrate_config(&mut cfg));
+        assert_eq!(cfg.config_version, CONFIG_VERSION);
+        assert!(cfg.close_tab_on_exit);
+
+        // A second load must not repeat the migration.
+        assert!(!migrate_config(&mut cfg));
+    }
+
+    #[test]
+    fn current_config_respects_explicit_close_on_exit_false() {
+        let mut cfg: Config = toml::from_str(&format!(
+            "config_version = {CONFIG_VERSION}\nclose_tab_on_exit = false\n"
+        ))
+        .unwrap();
+        assert!(!cfg.close_tab_on_exit);
+        assert!(!migrate_config(&mut cfg));
+        assert!(!cfg.close_tab_on_exit);
     }
 }

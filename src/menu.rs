@@ -104,7 +104,9 @@ pub fn menus_for(vault_unlocked: bool) -> Vec<Menu> {
         items: vec![
             MenuItem::item("Toggle sessions sidebar", "F2", Action::ToggleSidebar),
             MenuItem::item("Toggle SFTP/S3 file browser", "F3", Action::ToggleFiles),
-            MenuItem::item("Focus next pane", "F6", Action::FocusNext),
+            MenuItem::item("Cycle focus (sidebar/terminal/files)", "F6", Action::FocusNext),
+            MenuItem::item("Focus next split pane", "", Action::NextPane),
+            MenuItem::item("Focus previous split pane", "", Action::PrevPane),
             MenuItem::item("Focus terminal", "", Action::FocusTerminal),
             MenuItem::item("Focus sessions sidebar", "", Action::FocusSidebar),
             MenuItem::item("Focus file browser", "", Action::FocusFiles),
@@ -123,9 +125,12 @@ pub fn menus_for(vault_unlocked: bool) -> Vec<Menu> {
 
     let mut tab_items = vec![
         MenuItem::item("New local tab", "Ctrl+Shift+T", Action::NewTab),
-        MenuItem::item("Close current tab", "Ctrl+Shift+W", Action::CloseTab),
+        MenuItem::item("Split pane down", "", Action::SplitDown),
+        MenuItem::item("Split pane right", "", Action::SplitRight),
+        MenuItem::sep(),
+        MenuItem::item("Close current pane or tab", "Ctrl+Shift+W", Action::CloseTab),
         MenuItem::item("Rename current tab…", "", Action::RenameTab),
-        MenuItem::item("Reconnect current tab", "Ctrl+Shift+R", Action::Reconnect),
+        MenuItem::item("Reconnect current pane", "Ctrl+Shift+R", Action::Reconnect),
         MenuItem::sep(),
         MenuItem::item("Next tab", "Ctrl+Tab", Action::NextTab),
         MenuItem::item("Previous tab", "Ctrl+Shift+Tab", Action::PrevTab),

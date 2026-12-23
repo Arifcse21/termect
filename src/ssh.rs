@@ -201,7 +201,7 @@ pub fn remote_command_argv(spec: &SshSpec, cfg: &Config, remote_command: &str) -
 
 /// argv for the batch-mode `sftp` client used by the file browser.
 pub fn sftp_argv(spec: &SshSpec, cfg: &Config) -> Vec<String> {
-    sftp_argv_with(spec, cfg, true, true)
+    sftp_argv_with(spec, cfg, true, true, true)
 }
 
 /// argv for a progress-capable sftp transfer (no -q so the progress meter is
@@ -212,16 +212,40 @@ pub fn sftp_argv(spec: &SshSpec, cfg: &Config) -> Vec<String> {
 /// long-lived master can retain the pty slave fd and the remote channel, which
 /// keeps a cancelled transfer from shutting down. A private connection ensures
 /// killing the transfer group also closes the pty and remote subsystem.
+///
+/// Interactive mode (no `-b`) is required here: `sftp -b` forces
+/// `BatchMode=yes` on its ssh child, which disables password authentication
+/// entirely — so the vault password could never be used and transfers failed
+/// with "Permission denied (publickey,...)". Interactive sftp still reads
+/// commands from stdin; the caller detects failures from the output (and
+/// verifies the transferred size) instead of relying on the exit code.
 pub fn sftp_transfer_argv(spec: &SshSpec, cfg: &Config) -> Vec<String> {
-    sftp_argv_with(spec, cfg, false, false)
+    sftp_argv_with(spec, cfg, false, false, false)
 }
 
-fn sftp_argv_with(spec: &SshSpec, cfg: &Config, quiet: bool, control: bool) -> Vec<String> {
+/// Like [`sftp_transfer_argv`] but multiplexed over the existing
+/// ControlMaster connection. Used for transfers when no vault password is
+/// available for a fresh connection but the interactive session already
+/// established (and authenticated) the master.
+pub fn sftp_master_transfer_argv(spec: &SshSpec, cfg: &Config) -> Vec<String> {
+    sftp_argv_with(spec, cfg, false, true, false)
+}
+
+fn sftp_argv_with(
+    spec: &SshSpec,
+    cfg: &Config,
+    quiet: bool,
+    control: bool,
+    batch: bool,
+) -> Vec<String> {
     let mut args = vec!["sftp".to_string()];
     if quiet {
         args.push("-q".into());
     }
-    args.extend(["-b".into(), "-".into(), "-P".into(), spec.effective_port().to_string()]);
+    if batch {
+        args.extend(["-b".into(), "-".into()]);
+    }
+    args.extend(["-P".into(), spec.effective_port().to_string()]);
     if !spec.key_path.trim().is_empty() {
         args.push("-i".into());
         args.push(util::expand_tilde(spec.key_path.trim()).display().to_string());

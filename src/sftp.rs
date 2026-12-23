@@ -89,6 +89,7 @@ struct TransferFile {
     remote: String,
     rel: String,
     size: u64,
+    is_link: bool,
 }
 
 #[derive(Debug)]
@@ -379,6 +380,7 @@ fn plan_upload(local_path: &Path, remote_dir: &str, cancel: &AtomicBool) -> Resu
             remote: remote_root,
             rel: name,
             size: meta.len(),
+            is_link: local_path.is_symlink(),
         });
     }
     Ok(plan)
@@ -423,6 +425,7 @@ fn walk_upload(
                 remote,
                 rel,
                 size,
+                is_link: ft.is_symlink(),
             });
         }
     }
@@ -480,6 +483,7 @@ fn plan_download(
             remote,
             rel: root_name,
             size,
+            is_link,
         });
     }
     Ok(plan)
@@ -519,6 +523,7 @@ fn walk_download(
                 remote,
                 rel,
                 size: e.size,
+                is_link: e.is_link,
             });
         }
     }
@@ -775,6 +780,49 @@ pub fn parse_progress_percent(text: &str) -> Option<u8> {
     None
 }
 
+/// Scan interactive-sftp output for a failure message. Interactive sftp
+/// exits 0 even when a get/put fails, so errors must be detected from the
+/// output. Command echoes, prompts, progress lines and transfer banners
+/// are skipped; the remaining signatures are the messages OpenSSH prints
+/// for authentication, missing-file and remote-open failures.
+fn find_transfer_error(output: &str) -> Option<String> {
+    for raw in output.split(|c| c == '\r' || c == '\n') {
+        let line = raw.trim().trim_start_matches("sftp> ").trim();
+        if line.is_empty() || line.starts_with("sftp>") {
+            continue;
+        }
+        let lower = line.to_ascii_lowercase();
+        if lower.starts_with("connected to ")
+            || lower.starts_with("progress meter enabled")
+            || lower.starts_with("fetching ")
+            || lower.starts_with("uploading ")
+            || lower == "progress"
+            || lower == "quit"
+            || lower.starts_with("progress ")
+            || lower.starts_with("get ")
+            || lower.starts_with("put ")
+            || lower.starts_with("lcd ")
+            || lower.starts_with("cd ")
+            || lower.starts_with("ls ")
+            || parse_progress_percent(line).is_some()
+        {
+            continue;
+        }
+        if lower.contains("permission denied")
+            || lower.contains("not found.")
+            || lower.contains("couldn't")
+            || lower.contains("dest open")
+            || lower.contains("connection closed")
+            || lower.contains("connection reset")
+            || lower.contains("access denied")
+            || lower.contains("broken pipe")
+        {
+            return Some(line.to_string());
+        }
+    }
+    None
+}
+
 fn clean_transfer_error(output: &str) -> String {
     let mut lines: Vec<String> = Vec::new();
     for raw in output.split(|c| c == '\r' || c == '\n') {
@@ -790,6 +838,7 @@ fn clean_transfer_error(output: &str) -> String {
             || lower.starts_with("put ")
             || lower.starts_with("lcd ")
             || lower.starts_with("cd ")
+            || lower.starts_with("ls ")
         {
             continue;
         }
@@ -822,7 +871,14 @@ fn transfer_one(
             pixel_height: 0,
         })
         .map_err(|e| format!("cannot allocate pty: {e}"))?;
-    let argv = ssh::sftp_transfer_argv(spec, cfg);
+    // Prefer a fresh connection authenticated with the vault password via
+    // askpass. When no password is available but the interactive session's
+    // ControlMaster is already authenticated, ride that master instead.
+    let argv = if spec.password.is_none() && ssh::master_alive(spec, cfg) {
+        ssh::sftp_master_transfer_argv(spec, cfg)
+    } else {
+        ssh::sftp_transfer_argv(spec, cfg)
+    };
     if argv.is_empty() {
         return Err("empty sftp argv".into());
     }
@@ -856,8 +912,9 @@ fn transfer_one(
             quote(&file.local)
         ),
         TransferKind::Upload => format!(
-            "progress\nput {} {}\nquit\n",
+            "progress\nput {} {}\nls -l {}\nquit\n",
             quote(&file.local),
+            quote(&file.remote),
             quote(&file.remote)
         ),
     };
@@ -968,14 +1025,49 @@ fn transfer_one(
         return Ok(SingleOutcome::Cancelled);
     }
     let ok = status.map(|s| s.success()).unwrap_or(false);
-    if ok {
-        if last_emit != 100 {
-            on_pct(100);
-        }
-        Ok(SingleOutcome::Done)
-    } else {
-        Err(clean_transfer_error(&output))
+    if !ok {
+        return Err(clean_transfer_error(&output));
     }
+    // Interactive sftp exits 0 even on transfer failure; check the output.
+    if let Some(err) = find_transfer_error(&output) {
+        return Err(err);
+    }
+    match kind {
+        TransferKind::Download => {
+            // The planned size of a symlink is the link length, not the
+            // target content, so only verify regular files.
+            match fs::metadata(&file.local) {
+                Ok(m) => {
+                    if !file.is_link && file.size > 0 && m.len() != file.size {
+                        return Err(format!(
+                            "download incomplete: got {} of {} bytes",
+                            m.len(),
+                            file.size
+                        ));
+                    }
+                }
+                Err(e) => return Err(format!("downloaded file missing: {e}")),
+            }
+        }
+        TransferKind::Upload => {
+            // The trailing `ls -l` in the batch verifies the remote size.
+            let local_len = fs::metadata(&file.local).map(|m| m.len()).unwrap_or(u64::MAX);
+            let base = file
+                .remote
+                .trim_end_matches('/')
+                .rsplit('/')
+                .next()
+                .unwrap_or(&file.remote);
+            let (_, entries) = parse_ls(&output);
+            if !entries.iter().any(|e| e.name == base && e.size == local_len) {
+                return Err(format!("upload verification failed for {}", file.remote));
+            }
+        }
+    }
+    if last_emit != 100 {
+        on_pct(100);
+    }
+    Ok(SingleOutcome::Done)
 }
 
 #[cfg(test)]
@@ -1103,5 +1195,24 @@ drwxr-xr-x    ? me       me             60 Dec 16 22:43 ./..\r
     fn cleans_transfer_error_output() {
         let out = "sftp> progress\r\nprogress\r\nget \"/tmp/a\" \"/tmp/b\"\r\nFile \"/tmp/a\" not found.\r\n";
         assert_eq!(clean_transfer_error(out), "File \"/tmp/a\" not found.");
+    }
+
+    #[test]
+    fn detects_interactive_transfer_errors() {
+        // Authentication failure (batch mode used to hide this behind
+        // "Permission denied (publickey,...)" with no password attempt).
+        let auth = "alpine@127.0.0.1: Permission denied (publickey,password).\r\nConnection closed\r\n";
+        assert_eq!(
+            find_transfer_error(auth).as_deref(),
+            Some("alpine@127.0.0.1: Permission denied (publickey,password).")
+        );
+        let missing = "Connected to 127.0.0.1.\nsftp> get \"/x\" \"/y\"\nFile \"/x\" not found.\nsftp> quit\n";
+        assert_eq!(find_transfer_error(missing).as_deref(), Some("File \"/x\" not found."));
+        let dest = "sftp> put \"/tmp/a\" \"/bad/a\"\nUploading /tmp/a to /bad/a\ndest open \"/bad/a\": No such file or directory\nsftp> quit\n";
+        assert!(find_transfer_error(dest).unwrap().starts_with("dest open"));
+
+        // Successful interactive output must not false-positive.
+        let ok = "Connected to 127.0.0.1.\nsftp> progress\nProgress meter enabled\nsftp> get \"/home/alpine/hello.txt\" \"/tmp/hello.txt\"\nFetching /home/alpine/hello.txt to /tmp/hello.txt\nhello.txt             100%   15     1.5KB/s   00:00\nsftp> put \"/tmp/up.txt\" \"/home/alpine/up.txt\"\nUploading /tmp/up.txt to /home/alpine/up.txt\nsftp> ls -l \"/home/alpine/up.txt\"\n-rw-r--r--    ? alpine   alpine         15 Dec 23 21:17 /home/alpine/up.txt\nsftp> quit\n";
+        assert_eq!(find_transfer_error(ok), None);
     }
 }

@@ -615,6 +615,14 @@ impl App {
                 self.terminal_mouse_down(col, row, &m);
             }
             MouseEventKind::Drag(_) => {
+                if self.tab_drag.is_some() {
+                    self.update_tab_drag(col, row);
+                    return;
+                }
+                if self.split_drag.is_some() {
+                    self.update_split_drag(col, row);
+                    return;
+                }
                 if self.drag == Some(Drag::ModalSelect) {
                     if matches!(m.kind, MouseEventKind::Drag(MouseButton::Left)) {
                         self.update_modal_selection(col, row);
@@ -627,6 +635,14 @@ impl App {
                 self.terminal_mouse_drag(col, row, &m);
             }
             MouseEventKind::Up(_) => {
+                if self.tab_drag.is_some() {
+                    self.finish_tab_drag(col, row);
+                    return;
+                }
+                if self.split_drag.is_some() {
+                    self.finish_split_drag();
+                    return;
+                }
                 if self.drag == Some(Drag::ModalSelect) {
                     self.drag = None;
                     if let Some(sel) = self.modal_text.selection {
@@ -642,6 +658,14 @@ impl App {
                 self.terminal_mouse_up(&m);
             }
             MouseEventKind::Moved => {
+                if self.tab_drag.is_some() {
+                    self.update_tab_drag(col, row);
+                    return;
+                }
+                if self.split_drag.is_some() {
+                    self.update_split_drag(col, row);
+                    return;
+                }
                 if self.drag == Some(Drag::ModalSelect) {
                     self.update_modal_selection(col, row);
                     return;
@@ -671,16 +695,27 @@ impl App {
 
     fn on_click(&mut self, hit: Hit, btn: MouseButton, m: &MouseEvent) {
         self.last_terminal_click = None;
-        // Middle click closes tabs (classic terminal behaviour).
+        // Middle click closes tabs/panes (classic terminal behaviour).
         if btn == MouseButton::Middle {
             match hit {
-                Hit::Tab(id) | Hit::TabClose(id) => self.request_close_tab(id),
+                Hit::WorkspaceTab(id) | Hit::WorkspaceClose(id) => {
+                    self.request_close_workspace(id)
+                }
+                Hit::PaneFocus(id) | Hit::PaneClose(id) => self.request_close_tab(id),
                 _ => {}
             }
             return;
         }
         if btn == MouseButton::Right {
             return;
+        }
+        // A workspace tab selects on release so that dragging it can split a
+        // different (currently visible) workspace without switching first.
+        if btn == MouseButton::Left {
+            if let Hit::WorkspaceTab(id) = &hit {
+                self.begin_tab_drag(*id, m.column, m.row);
+                return;
+            }
         }
         if !matches!(
             hit,
@@ -697,13 +732,13 @@ impl App {
                 self.selected_group = None;
             }
             match hit {
-                Hit::Tab(id) => {
-                    if let Some(idx) = self.tab_index_by_id(id) {
-                        self.select_tab_index(idx);
-                        self.focus = Focus::Terminal;
-                    }
+                Hit::WorkspaceTab(_) => {}
+                Hit::WorkspaceClose(id) => self.request_close_workspace(id),
+                Hit::PaneFocus(id) => {
+                    self.focus_pane(id);
                 }
-                Hit::TabClose(id) => self.request_close_tab(id),
+                Hit::PaneClose(id) => self.request_close_tab(id),
+                Hit::SplitDivider(id) => self.begin_split_drag(id),
                 Hit::TabNew => self.dispatch(Action::NewTab),
                 Hit::SidebarBlank => {
                     self.selected_group = None;
@@ -869,24 +904,22 @@ impl App {
             return;
         }
         let (col, row) = (m.column, m.row);
-        // Terminal area (above other panels in hit priority).
-        let in_terminal = self
-            .active_tab()
-            .map(|t| in_rect(t.pane.viewport, col, row))
-            .unwrap_or(false);
-        if in_terminal {
-            if let Some(tab) = self.tabs.get_mut(self.active) {
-                let vp = tab.pane.viewport;
-                if tab.pane.wants_mouse() && !shift && tab.pane.is_alive() {
-                    let rx = col.saturating_sub(vp.x);
-                    let ry = row.saturating_sub(vp.y);
-                    if let Some(bytes) = tab.pane.encode_mouse(m, rx, ry) {
-                        tab.pane.write_input(&bytes);
+        // Scroll the pane under the pointer, not only the focused pane.
+        if let Some(tab_id) = self.pane_at(col, row) {
+            if let Some(idx) = self.tab_index_by_id(tab_id) {
+                if let Some(tab) = self.tabs.get_mut(idx) {
+                    let vp = tab.pane.viewport;
+                    if tab.pane.wants_mouse() && !shift && tab.pane.is_alive() {
+                        let rx = col.saturating_sub(vp.x);
+                        let ry = row.saturating_sub(vp.y);
+                        if let Some(bytes) = tab.pane.encode_mouse(m, rx, ry) {
+                            tab.pane.write_input(&bytes);
+                        }
+                    } else if up {
+                        tab.pane.scroll_up(3);
+                    } else {
+                        tab.pane.scroll_down(3);
                     }
-                } else if up {
-                    tab.pane.scroll_up(3);
-                } else {
-                    tab.pane.scroll_down(3);
                 }
             }
             return;
@@ -959,7 +992,17 @@ impl App {
         // Clicking anywhere outside a sidebar row clears folder selection so
         // "New session" does not keep inheriting that folder.
         self.selected_group = None;
-        let Some(tab) = self.tabs.get_mut(self.active) else { return };
+        let Some(tab_id) = self.pane_at(col, row) else {
+            self.last_terminal_click = None;
+            return;
+        };
+        if self.active_tab().map(|tab| tab.id) != Some(tab_id) {
+            self.focus_pane(tab_id);
+        }
+        let Some(idx) = self.tab_index_by_id(tab_id) else {
+            return;
+        };
+        let Some(tab) = self.tabs.get_mut(idx) else { return };
         let vp = tab.pane.viewport;
         if !in_rect(vp, col, row) {
             self.last_terminal_click = None;

@@ -87,7 +87,7 @@ impl App {
             self.files = None;
             return;
         };
-        let (tab_id, label) = (tab.id, tab.title.clone());
+        let (tab_id, label) = (tab.id, tab.display_title());
         let same = self
             .files
             .as_ref()

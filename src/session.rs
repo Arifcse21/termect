@@ -199,7 +199,21 @@ impl Default for Session {
     }
 }
 
+/// Host/IP only, for display: strips any `user@` prefix and IPv6 brackets.
+/// Usernames are never shown outside the edit forms; the stored user is
+/// still used for the actual connection.
+pub fn host_only_display(host: &str) -> String {
+    let h = host.trim();
+    let h = h.rsplit('@').next().unwrap_or(h).trim();
+    h.trim_start_matches('[').trim_end_matches(']').to_string()
+}
+
 impl Session {
+    /// Host/IP portion of this session, for display (no username).
+    pub fn host_display(&self) -> String {
+        host_only_display(&self.host)
+    }
+
     pub fn new_local() -> Self {
         Self {
             name: "Local shell".into(),
@@ -279,14 +293,25 @@ impl Session {
                 parts.join(" · ")
             }
             SessionKind::Ssh | SessionKind::Sftp => {
-                let base = self.target();
+                // Display only the server IP/host — never the username
+                // (it stays visible in the session edit form only).
+                let base = self.host_display();
                 if self.effective_port() == 22 {
                     base
+                } else if base.contains(':') {
+                    format!("[{}]:{}", base, self.effective_port())
                 } else {
                     format!("{}:{}", base, self.effective_port())
                 }
             }
-            _ => format!("{}:{}", self.target(), self.effective_port()),
+            _ => {
+                let base = self.host_display();
+                if base.contains(':') {
+                    format!("[{}]:{}", base, self.effective_port())
+                } else {
+                    format!("{}:{}", base, self.effective_port())
+                }
+            }
         }
     }
 
@@ -455,5 +480,40 @@ impl SessionStore {
         self.sessions
             .iter()
             .any(|s| s.name.eq_ignore_ascii_case(name) && s.id != except_id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_only_display_strips_user_and_brackets() {
+        assert_eq!(host_only_display("arif@192.168.1.100"), "192.168.1.100");
+        assert_eq!(host_only_display("[2001:db8::1]"), "2001:db8::1");
+        assert_eq!(host_only_display("example.com"), "example.com");
+    }
+
+    #[test]
+    fn ssh_summary_shows_ip_only_never_username() {
+        let s = Session {
+            name: "prod".into(),
+            kind: SessionKind::Ssh,
+            host: "192.168.1.100".into(),
+            port: 22,
+            user: "arif".into(),
+            ..Default::default()
+        };
+        assert_eq!(s.summary(), "192.168.1.100");
+        assert!(!s.summary().contains("arif"));
+
+        let s2 = Session {
+            port: 2222,
+            ..s.clone()
+        };
+        assert_eq!(s2.summary(), "192.168.1.100:2222");
+
+        // The connection target still carries the username for ssh itself.
+        assert_eq!(s.target(), "arif@192.168.1.100");
     }
 }

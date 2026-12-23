@@ -280,6 +280,14 @@ fn session_field_defs(cache: &SessionFormCache) -> Vec<(SessionKey, Field)> {
                     "working directory (blank = home)",
                 ),
             ));
+            defs.push((
+                SessionKey::Startup,
+                Field::text(
+                    "Command",
+                    cache.get(SessionKey::Startup),
+                    "optional command to run on opening (e.g. btop, ~/script.sh)",
+                ),
+            ));
         }
         SessionKind::Telnet => {
             push_host(&mut defs, "Host", "hostname or IP");
@@ -1052,6 +1060,7 @@ pub mod forms_helpers {
             }
             SessionKind::Local => {
                 s.local_cwd = cache.get(SessionKey::LocalCwd).trim().to_string();
+                s.startup = cache.get(SessionKey::Startup).trim().to_string();
             }
             SessionKind::Telnet => {
                 s.host = cache.get(SessionKey::Host).trim().to_string();
@@ -1271,9 +1280,11 @@ mod tests {
                 SessionKey::Name,
                 SessionKey::Group,
                 SessionKey::Kind,
-                SessionKey::LocalCwd
+                SessionKey::LocalCwd,
+                SessionKey::Startup
             ]
         );
+        assert_eq!(local.fields[4].label, "Command");
 
         let telnet = form_for(&base_session(SessionKind::Telnet), "");
         assert_eq!(
@@ -1419,9 +1430,11 @@ mod tests {
 
         let mut local = base_session(SessionKind::Local);
         local.local_cwd = " /tmp ".into();
+        local.startup = " echo hi ".into();
         let parsed = build(&form_for(&local, ""), None, &store).unwrap();
         assert_eq!(parsed.kind, SessionKind::Local);
         assert_eq!(parsed.local_cwd, "/tmp");
+        assert_eq!(parsed.startup, "echo hi");
         assert_eq!(parsed.host, "");
         assert_eq!(parsed.port, 0);
         assert_eq!(parsed.auth, AuthMethod::Agent);
