@@ -1,6 +1,6 @@
 [package]
 name = "termect"
-version = "0.1.8"
+version = "0.1.9"
 authors = ["Arifcse21 <arifcse21@gmail.com>"]
 edition = "2024"
 description = "An all-in-one terminal workspace: tabs, SSH, SFTP, tunnels, vault and tools"
