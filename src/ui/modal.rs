@@ -3,7 +3,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::Frame;
 use unicode_width::UnicodeWidthChar;
 
-use crate::app::{App, Confirm, FormState, Hit, JobState, Modal, ModalTextState};
+use crate::app::{App, Confirm, Focus, FormState, Hit, JobState, Modal, ModalTextState};
 use crate::input::Action;
 use crate::sftp::TransferKind;
 use crate::theme::Theme;
@@ -38,7 +38,6 @@ pub fn render(app: &mut App, f: &mut Frame, area: Rect, theme: &Theme) {
         Modal::Confirm(c) => render_confirm(f, area, c, theme, &mut hits),
         Modal::Update(info) => render_update(f, area, info, theme, &mut hits),
         Modal::Tunnels => render_tunnels(app, f, area, theme, &mut hits),
-        Modal::Transfers => render_transfers(app, f, area, theme, &mut hits),
         Modal::Form(form) => render_form(f, area, form, theme, &mut hits, &mut cursor),
     }
     app.modal = modal;
@@ -760,13 +759,14 @@ fn render_tunnels(
 // Transfers
 // ---------------------------------------------------------------------------
 
-fn render_transfers(
+pub(super) fn render_transfers(
     app: &mut App,
     f: &mut Frame,
     area: Rect,
     theme: &Theme,
     hits: &mut Vec<(Rect, Hit)>,
 ) {
+    let focused = app.focus == Focus::Transfers;
     let n = app.jobs.len();
     if n == 0 {
         app.transfer_sel = 0;
@@ -784,7 +784,12 @@ fn render_transfers(
     };
     let h = want_h.min(max_h).max(8.min(area.height));
     let rect = centered(area, w, h);
-    let inner = popup_frame(f, rect, "Transfers", theme.border_focus, theme);
+    let border = if focused {
+        theme.border_focus
+    } else {
+        theme.border
+    };
+    let inner = popup_frame(f, rect, "Transfers", border, theme);
     if inner.width < 24 || inner.height < 4 {
         return;
     }
@@ -811,12 +816,18 @@ fn render_transfers(
         .iter()
         .filter(|j| matches!(j.state, JobState::Running))
         .count();
-    let top = if running_n > 0 {
-        format!("  {running_n} running · ↑↓ select · x cancel selected · Esc close")
+    let top = if focused {
+        if running_n > 0 {
+            format!("  {running_n} running · ↑↓ select · x cancel selected · Esc close")
+        } else {
+            "  Recent transfers · ↑↓ select · Esc close".to_string()
+        }
+    } else if running_n > 0 {
+        format!("  {running_n} running · click ✕ to cancel · F6 focus")
     } else {
-        "  Recent transfers · ↑↓ select · Esc close".to_string()
+        "  Recent transfers · F6 focus".to_string()
     };
-    let mut local_hits: Vec<(Rect, Hit)> = Vec::new();
+    let mut local_hits: Vec<(Rect, Hit)> = vec![(rect, Hit::TransferPanel)];
     {
         let buf = f.buffer_mut();
         put(
@@ -1093,11 +1104,20 @@ fn render_transfers(
 
         let secondary = Style::default().bg(theme.panel_alt).fg(theme.menu_fg);
         let bx = inner.x + 1;
-        let r = chip(buf, bx, bottom_y, inner.right(), "[ Close (Esc) ]", secondary);
+        let close_label = if focused {
+            "[ Close (Esc) ]"
+        } else {
+            "[ Close ]"
+        };
+        let r = chip(buf, bx, bottom_y, inner.right(), close_label, secondary);
         if r.width > 0 {
             local_hits.push((r, Hit::TransferClose));
         }
-        let hint = "↑↓ select · x cancel selected · click ✕ to cancel";
+        let hint = if focused {
+            "↑↓ select · x cancel selected · click ✕ to cancel"
+        } else {
+            "click a row or F6 to focus · click ✕ to cancel"
+        };
         let remaining = inner.right().saturating_sub(r.right().saturating_add(2));
         if remaining > 14 {
             put_right(

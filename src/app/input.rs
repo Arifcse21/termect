@@ -75,16 +75,14 @@ impl App {
             Modal::Confirm(_) => 2,
             Modal::Tunnels => 3,
             Modal::Help | Modal::Message { .. } => 4,
-            Modal::Transfers => 5,
-            Modal::Update(_) => 6,
+            Modal::Update(_) => 5,
         };
         match tag {
             0 => self.handle_normal_key(key),
             1 => self.handle_form_key(key),
             2 => self.handle_confirm_key(key),
             3 => self.handle_tunnels_key(key),
-            5 => self.handle_transfers_key(key),
-            6 => self.handle_update_key(key),
+            5 => self.handle_update_key(key),
             _ => self.handle_info_key(key),
         }
     }
@@ -118,6 +116,7 @@ impl App {
             Focus::Sidebar => self.handle_sidebar_key(key),
             Focus::Files => self.handle_files_key(key),
             Focus::Terminal => self.forward_key(key),
+            Focus::Transfers => self.handle_transfers_key(key),
         }
     }
 
@@ -307,7 +306,7 @@ impl App {
     fn handle_transfers_key(&mut self, key: KeyEvent) {
         let n = self.jobs.len();
         match key.code {
-            KeyCode::Esc | KeyCode::Char('q') => self.modal = Modal::None,
+            KeyCode::Esc | KeyCode::Char('q') => self.close_transfers(),
             KeyCode::Up | KeyCode::Char('k') => {
                 if n > 0 {
                     self.transfer_sel = (self.transfer_sel + n - 1) % n;
@@ -826,11 +825,8 @@ impl App {
                 }
                 Hit::TunnelClose => self.modal = Modal::None,
                 Hit::TransferOpen => self.open_transfers(),
-                Hit::TransferClose => {
-                    if matches!(self.modal, Modal::Transfers) {
-                        self.modal = Modal::None;
-                    }
-                }
+                Hit::TransferPanel => self.focus = Focus::Transfers,
+                Hit::TransferClose => self.close_transfers(),
                 Hit::TransferCancel(id) => {
                     self.cancel_job(id);
                     if let Some(idx) = self.jobs.iter().position(|j| j.id == id) {
@@ -841,6 +837,7 @@ impl App {
                     if idx < self.jobs.len() {
                         self.transfer_sel = idx;
                     }
+                    self.focus = Focus::Transfers;
                 }
                 Hit::VaultBadge => {
                     let action = if self.vault.is_unlocked() {

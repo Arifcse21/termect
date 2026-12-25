@@ -126,6 +126,14 @@ pub fn draw(app: &mut App, f: &mut Frame) {
 
     status::render(app, f, status_rect, &theme);
 
+    // The transfers panel floats above the workspace but is non-modal: the
+    // user can keep switching tabs/sessions and interacting with the base UI.
+    if app.transfers_open {
+        let mut transfer_hits = Vec::new();
+        modal::render_transfers(app, f, area, &theme, &mut transfer_hits);
+        app.hits.extend(transfer_hits);
+    }
+
     // Overlays register their hits after the base layer so clicks on dimmed
     // base UI are rejected.
     app.overlay_hit_start = app.hits.len();

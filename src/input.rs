@@ -213,7 +213,7 @@ impl Action {
             Action::EditSession => "Edit selected session…".into(),
             Action::DeleteSession => "Delete selected session".into(),
             Action::OpenSelected => "Open selected session".into(),
-            Action::QuickConnect => "Quick connect (user@host:port)…".into(),
+            Action::QuickConnect => "Quick connect (user@host + port)…".into(),
             Action::ImportSshConfig => "Import hosts from ~/.ssh/config".into(),
             Action::NextTab => "Next workspace".into(),
             Action::PrevTab => "Previous workspace".into(),

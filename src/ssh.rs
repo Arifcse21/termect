@@ -204,8 +204,8 @@ pub fn sftp_argv(spec: &SshSpec, cfg: &Config) -> Vec<String> {
     sftp_argv_with(spec, cfg, true, true, true)
 }
 
-/// argv for a progress-capable sftp transfer (no -q so the progress meter is
-/// allowed; the caller supplies a pty and enables it with `progress`).
+/// argv for a progress-capable sftp transfer (no -q so the caller can run the
+/// client on a pty with OpenSSH's default progress meter left enabled).
 ///
 /// Transfers intentionally open their own connection instead of using the
 /// ControlMaster: when a multiplexed sftp client's `ssh` child is killed, the

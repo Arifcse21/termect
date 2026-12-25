@@ -142,6 +142,7 @@ pub enum Focus {
     Sidebar,
     Terminal,
     Files,
+    Transfers,
 }
 
 pub struct Tab {
@@ -524,7 +525,6 @@ pub enum Modal {
     Help,
     Form(FormState),
     Tunnels,
-    Transfers,
     Confirm(Confirm),
     Update(UpdateInfo),
     Message { title: String, body: String, error: bool },
@@ -600,6 +600,7 @@ pub enum Hit {
     TunnelClose,
     ModalButton(usize),
     TransferOpen,
+    TransferPanel,
     TransferClose,
     TransferCancel(u64),
     TransferRow(usize),
@@ -749,6 +750,8 @@ pub struct App {
     pub files: Option<FileBrowser>,
     pub jobs: Vec<Job>,
     pub next_job_id: u64,
+    pub transfers_open: bool,
+    pub transfers_return_focus: Option<Focus>,
 
     pub modal: Modal,
     pub modal_text: ModalTextState,
@@ -827,6 +830,8 @@ impl App {
             files: None,
             jobs: Vec::new(),
             next_job_id: 1,
+            transfers_open: false,
+            transfers_return_focus: None,
             modal: Modal::None,
             modal_text: ModalTextState::default(),
             palette: Palette::default(),
@@ -1132,6 +1137,9 @@ impl App {
         if self.files.is_some() {
             order.push(Focus::Files);
         }
+        if self.transfers_open {
+            order.push(Focus::Transfers);
+        }
         let cur = order.iter().position(|f| *f == self.focus).unwrap_or(0);
         self.focus = order[(cur + 1) % order.len()];
     }
@@ -1140,6 +1148,13 @@ impl App {
         match self.focus {
             Focus::Sidebar if !self.sidebar_visible => self.focus = Focus::Terminal,
             Focus::Files if self.files.is_none() => self.focus = Focus::Terminal,
+            Focus::Transfers if !self.transfers_open => {
+                self.focus = if self.files.is_some() {
+                    Focus::Files
+                } else {
+                    Focus::Terminal
+                };
+            }
             _ => {}
         }
     }
@@ -1238,7 +1253,7 @@ impl App {
                 self.toast = None;
             }
         }
-        let keep = if matches!(self.modal, Modal::Transfers) { 300 } else { 30 };
+        let keep = if self.transfers_open { 300 } else { 30 };
         self.jobs.retain(|j| j.finished.map(|t| t.elapsed() < Duration::from_secs(keep)).unwrap_or(true));
         if self.jobs.is_empty() {
             self.transfer_sel = 0;

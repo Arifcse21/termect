@@ -83,16 +83,19 @@ logging, multi-exec broadcast and more.
   AWS profile/default credential chain, or enter an access key ID plus secret
   access key (the secret is stored in the encrypted vault when Auth = password;
   missing secrets prompt in-app).
-- **Background transfers (progress + cancel)** — SFTP and S3 uploads/downloads
-  run in the background and open a Transfers modal with a progress bar,
-  percentage, transferred/total bytes, current file name and a clickable
-  `✕ cancel` button (`x` cancels the selected job, `Esc` closes the modal while
-  transfers keep running). A clickable running banner in the Files panel (or
-  `t`) reopens it. Cancelling stops the transfer and removes the partial SFTP
-  file (and a partial single-file S3 download). Each SFTP transfer uses its own
-  short-lived SSH connection so cancellation reliably closes the PTY and remote
-  subsystem; S3 transfers cancel the `aws` child process and show coarse
-  per-item progress.
+- **Background transfers (live progress + cancel)** — SFTP and S3
+  uploads/downloads run in the background without blocking the workspace, so
+  you can keep switching tabs, sessions and panes while they run. Live progress
+  appears in the Files panel's running banner and in a clickable `XFER` status
+  bar badge. Press `t` in the Files panel (or click the banner/badge) to open a
+  non-modal Transfers panel with a progress bar, percentage,
+  transferred/total bytes, current file name and clickable `✕ cancel` buttons
+  (`x` cancels the selected job; `Esc`/Close hides the panel while transfers
+  keep running; `F6` cycles focus to/from it). Cancelling stops the transfer and
+  removes the partial SFTP file (and a partial single-file S3 download). Each
+  SFTP transfer uses its own short-lived SSH connection so cancellation reliably
+  closes the PTY and remote subsystem; S3 transfers cancel the `aws` child
+  process and show coarse per-item progress.
 - **Tunnels (F4)** — local (`-L`), remote (`-R`) and dynamic SOCKS (`-D`) port
   forwarding attached to a saved SSH session. Start/stop, auto-start option,
   live status, per-tunnel logs under the cache directory.
@@ -254,7 +257,7 @@ Default bindings (also shown in F1 help and the menus):
 | Toggle multi-exec broadcast | `Ctrl+Shift+M` |
 | Import `~/.ssh/config` | `Ctrl+Shift+I` |
 | Upload / download (SFTP or S3) | `Ctrl+Shift+U` / `Ctrl+Shift+D` |
-| Transfers modal / cancel selected | `t` (files panel) / `x` (modal) |
+| Transfers panel / cancel selected | `t` or click `XFER` / `x` (panel focused) |
 | Scroll up / down | `Shift+Up` / `Shift+Down` |
 | Page up / down | `Shift+PgUp` / `Shift+PgDn` |
 | Scroll to top / bottom | `Ctrl+Shift+Home` / `Ctrl+Shift+End` |

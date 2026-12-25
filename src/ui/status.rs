@@ -4,7 +4,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::Frame;
 
-use crate::app::{App, Focus, Hit};
+use crate::app::{App, Focus, Hit, JobState};
 use crate::secrets::VaultState;
 use crate::stats::SystemStats;
 use crate::theme::Theme;
@@ -22,6 +22,7 @@ pub fn render(app: &mut App, f: &mut Frame, rect: Rect, theme: &Theme) {
         Focus::Sidebar => ("SIDEBAR", theme.info),
         Focus::Terminal => ("TERMINAL", theme.accent),
         Focus::Files => ("FILES", theme.tool),
+        Focus::Transfers => ("TRANSFERS", theme.warn),
     };
     badges.push((
         format!(" {mode} "),
@@ -45,6 +46,38 @@ pub fn render(app: &mut App, f: &mut Frame, rect: Rect, theme: &Theme) {
             Style::default()
                 .bg(theme.ok)
                 .fg(theme.bg)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+    let running_jobs = app.running_jobs();
+    if running_jobs > 0 {
+        let latest = app
+            .jobs
+            .iter()
+            .rev()
+            .find(|j| matches!(j.state, JobState::Running));
+        let label = match latest {
+            Some(job) if job.progress.scanning => {
+                if running_jobs > 1 {
+                    format!(" XFER {running_jobs} scan ")
+                } else {
+                    " XFER scan ".to_string()
+                }
+            }
+            Some(job) => {
+                if running_jobs > 1 {
+                    format!(" XFER {running_jobs} {}% ", job.progress.percent())
+                } else {
+                    format!(" XFER {}% ", job.progress.percent())
+                }
+            }
+            None => format!(" XFER {running_jobs} "),
+        };
+        badges.push((
+            label,
+            Style::default()
+                .bg(theme.panel_alt)
+                .fg(theme.warn)
                 .add_modifier(Modifier::BOLD),
         ));
     }
@@ -131,6 +164,9 @@ pub fn render(app: &mut App, f: &mut Frame, rect: Rect, theme: &Theme) {
         put(buf, x, rect.y, w, text, *style);
         if text.starts_with(" VAULT:") {
             app.hits.push((r, Hit::VaultBadge));
+        }
+        if text.starts_with(" XFER ") {
+            app.hits.push((r, Hit::TransferOpen));
         }
         x = x.saturating_add(display_width(text));
     }

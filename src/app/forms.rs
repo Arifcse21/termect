@@ -22,6 +22,43 @@ fn move_focus(form: &mut FormState, delta: i32) {
     form.focus = ((form.focus as i32 + delta).rem_euclid(n)) as usize;
 }
 
+fn parse_quick_connect_fields(
+    target: &str,
+    port: &str,
+) -> Result<(String, String, u16), String> {
+    let target = target.trim();
+    if target.is_empty() {
+        return Err("Target is required (user@host)".into());
+    }
+    if target.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("Target must not contain whitespace".into());
+    }
+    let (user, host, embedded_port) = ssh::parse_target(target);
+    if host.trim().is_empty() {
+        return Err("Host is required".into());
+    }
+    let port_text = port.trim();
+    let chosen_port = if port_text.is_empty() {
+        22
+    } else {
+        let parsed: u16 = port_text
+            .parse()
+            .map_err(|_| "Port must be a number between 1 and 65535".to_string())?;
+        if parsed == 0 {
+            return Err("Port must be a number between 1 and 65535".into());
+        }
+        parsed
+    };
+    // Keep pasted user@host:port targets working when the port field is left
+    // at its default; an explicitly changed Port field takes precedence.
+    let port = if embedded_port != 22 && chosen_port == 22 {
+        embedded_port
+    } else {
+        chosen_port
+    };
+    Ok((user, host, port))
+}
+
 const SESSION_HELP: &str = "Tab/↑↓ move · ←→ change choices · Enter save · Esc cancel.";
 const SESSION_PASSWORD_HELP: &str =
     " Entering a password uses password auth and stores it in the encrypted vault.";
@@ -488,14 +525,15 @@ impl App {
 
     pub fn open_quick_connect_form(&mut self) {
         let fields = vec![
-            Field::text("Target", "", "user@host[:port]"),
+            Field::text("Target", "", "user@host"),
+            Field::text("Port", "22", "22 (default)"),
             Field::secret("Password", "", "optional — stored only for this connection"),
         ];
         self.modal = Modal::Form(FormState::new(
             "Quick connect",
             FormKind::QuickConnect,
             fields,
-            "Connects immediately without saving a session. Empty password uses ssh-agent / keys / prompt.",
+            "Connects immediately without saving a session. Port defaults to 22; Target may also include user@host:port. Empty password uses ssh-agent / keys / prompt.",
         ));
     }
 
@@ -664,18 +702,9 @@ impl App {
                 Ok(())
             }
             FormKind::QuickConnect => {
-                let target = val(0).trim().to_string();
-                if target.is_empty() {
-                    return Err("Target is required (user@host[:port])".into());
-                }
-                if target.chars().any(|c| c.is_whitespace() || c.is_control()) {
-                    return Err("Target must not contain whitespace".into());
-                }
-                let (user, host, port) = ssh::parse_target(&target);
-                if host.trim().is_empty() {
-                    return Err("Host is required".into());
-                }
-                let pw = val(1);
+                let (user, host, port) =
+                    parse_quick_connect_fields(&val(0), &val(1))?;
+                let pw = val(2);
                 let base = if user.is_empty() {
                     host.clone()
                 } else {
@@ -840,7 +869,8 @@ impl App {
                 if local.is_empty() {
                     return Err("Local path is required".into());
                 }
-                // Spawning a transfer opens the progress modal.
+                // Spawning a transfer runs it in the background; progress stays
+                // visible in the Files panel and status bar without blocking.
                 self.files_start_upload(*tab_id, remote_dir, &local)?;
                 Ok(())
             }
@@ -856,7 +886,8 @@ impl App {
                 if dest.is_empty() {
                     return Err("Destination directory is required".into());
                 }
-                // Spawning a transfer opens the progress modal.
+                // Spawning a transfer runs it in the background; progress stays
+                // visible in the Files panel and status bar without blocking.
                 self.files_start_download(
                     *tab_id, remote_path, name, *is_dir, *is_link, *size, &dest,
                 )?;
@@ -1567,5 +1598,34 @@ mod tests {
         assert!(SessionKind::ALL.contains(&SessionKind::S3));
         assert_eq!(SessionKind::from_label("aws"), SessionKind::S3);
         assert_eq!(SessionKind::from_label("s3"), SessionKind::S3);
+    }
+
+    #[test]
+    fn quick_connect_uses_port_field_and_target_fallback() {
+        assert_eq!(
+            parse_quick_connect_fields("bob@example.com", "2222").unwrap(),
+            ("bob".into(), "example.com".into(), 2222)
+        );
+        assert_eq!(
+            parse_quick_connect_fields("example.com", "").unwrap(),
+            ("".into(), "example.com".into(), 22)
+        );
+        assert_eq!(
+            parse_quick_connect_fields("root@example.com:2200", "22").unwrap(),
+            ("root".into(), "example.com".into(), 2200)
+        );
+        assert_eq!(
+            parse_quick_connect_fields("root@example.com:2200", "2201").unwrap(),
+            ("root".into(), "example.com".into(), 2201)
+        );
+        assert_eq!(
+            parse_quick_connect_fields("u@[::1]", "2222").unwrap(),
+            ("u".into(), "::1".into(), 2222)
+        );
+        assert!(parse_quick_connect_fields("host", "0").is_err());
+        assert!(parse_quick_connect_fields("host", "abc").is_err());
+        assert!(parse_quick_connect_fields("host", "70000").is_err());
+        assert!(parse_quick_connect_fields("bad host", "22").is_err());
+        assert!(parse_quick_connect_fields("", "22").is_err());
     }
 }

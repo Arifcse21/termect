@@ -854,6 +854,25 @@ fn clean_transfer_error(output: &str) -> String {
     }
 }
 
+fn transfer_batch(kind: TransferKind, file: &TransferFile) -> String {
+    // OpenSSH enables its live progress meter by default in interactive mode.
+    // Sending `progress` here would *toggle* it off ("Progress meter disabled"),
+    // leaving the transfer with no intermediate percentages.
+    match kind {
+        TransferKind::Download => format!(
+            "get {} {}\nquit\n",
+            quote(&file.remote),
+            quote(&file.local)
+        ),
+        TransferKind::Upload => format!(
+            "put {} {}\nls -l {}\nquit\n",
+            quote(&file.local),
+            quote(&file.remote),
+            quote(&file.remote)
+        ),
+    }
+}
+
 fn transfer_one(
     spec: &SshSpec,
     cfg: &Config,
@@ -905,19 +924,7 @@ fn transfer_one(
         .take_writer()
         .map_err(|e| format!("cannot write sftp pty: {e}"))?;
 
-    let batch = match kind {
-        TransferKind::Download => format!(
-            "progress\nget {} {}\nquit\n",
-            quote(&file.remote),
-            quote(&file.local)
-        ),
-        TransferKind::Upload => format!(
-            "progress\nput {} {}\nls -l {}\nquit\n",
-            quote(&file.local),
-            quote(&file.remote),
-            quote(&file.remote)
-        ),
-    };
+    let batch = transfer_batch(kind, file);
     // The batch includes an explicit `quit`, so the client exits after the
     // transfer even though the pty master stays open for reading.
     if let Err(e) = writer.write_all(batch.as_bytes()).and_then(|_| writer.flush()) {
@@ -1168,6 +1175,24 @@ drwxr-xr-x    ? me       me             60 Dec 16 22:43 ./..\r
         // Chunk split right after a percentage token.
         assert_eq!(parse_progress_percent("file.bin  7"), None);
         assert_eq!(parse_progress_percent("file.bin  73%"), Some(73));
+    }
+
+    #[test]
+    fn transfer_batches_leave_live_progress_enabled() {
+        let file = TransferFile {
+            local: "/tmp/a b.bin".into(),
+            remote: "/tmp/c d.bin".into(),
+            rel: "a b.bin".into(),
+            size: 1,
+            is_link: false,
+        };
+        let download = transfer_batch(TransferKind::Download, &file);
+        assert!(download.starts_with("get "));
+        assert!(!download.lines().any(|line| line.trim() == "progress"));
+
+        let upload = transfer_batch(TransferKind::Upload, &file);
+        assert!(upload.starts_with("put "));
+        assert!(!upload.lines().any(|line| line.trim() == "progress"));
     }
 
     #[test]

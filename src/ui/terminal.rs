@@ -450,7 +450,7 @@ fn draw_welcome(f: &mut Frame, rect: Rect, theme: &Theme) {
     ]);
     logo.push(vec![
         ("Ctrl+Shift+O".to_string(), key),
-        ("  quick connect (user@host:port)".to_string(), fg),
+        ("  quick connect (user@host + port)".to_string(), fg),
     ]);
     logo.push(vec![
         ("Ctrl+P".to_string(), key),

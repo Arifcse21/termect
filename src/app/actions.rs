@@ -1662,6 +1662,8 @@ mod tests {
             files: None,
             jobs: Vec::new(),
             next_job_id: 1,
+            transfers_open: false,
+            transfers_return_focus: None,
             modal: Modal::None,
             modal_text: ModalTextState::default(),
             palette: Palette::default(),

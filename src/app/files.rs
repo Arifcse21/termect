@@ -657,7 +657,6 @@ impl App {
             tab_id,
         });
         self.transfer_sel = self.jobs.len() - 1;
-        self.modal = Modal::Transfers;
     }
 
     fn spawn_s3_transfer_job(
@@ -698,7 +697,6 @@ impl App {
             tab_id,
         });
         self.transfer_sel = self.jobs.len() - 1;
-        self.modal = Modal::Transfers;
     }
 
     pub fn running_jobs(&self) -> usize {
@@ -727,7 +725,23 @@ impl App {
         } else if self.transfer_sel >= self.jobs.len() {
             self.transfer_sel = self.jobs.len() - 1;
         }
-        self.modal = Modal::Transfers;
+        if self.focus != Focus::Transfers {
+            self.transfers_return_focus = Some(self.focus);
+        }
+        self.transfers_open = true;
+        self.focus = Focus::Transfers;
+    }
+
+    pub fn close_transfers(&mut self) {
+        self.transfers_open = false;
+        if self.focus == Focus::Transfers {
+            self.focus = self.transfers_return_focus.unwrap_or(if self.files.is_some() {
+                Focus::Files
+            } else {
+                Focus::Terminal
+            });
+        }
+        self.transfers_return_focus = None;
     }
 
     pub fn poll_jobs(&mut self) {
